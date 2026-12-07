@@ -229,14 +229,33 @@ def inicializar_banco():
         _aplicar_colunas_novas(cursor)
         # A coluna 'perfil' nasceu binaria (tecnico/prosa). Agora quem manda
         # e 'render', com sete tipos; o valor antigo vira o equivalente.
+        # Roda UMA vez: o perfil migrado volta a 'auto'. Antes isto rodava a
+        # cada abertura e desfazia o "Automatico" escolhido pela pessoa.
         try:
             cursor.execute("UPDATE livros SET render = 'programacao' "
                            "WHERE render IN ('auto', '') AND perfil = 'tecnico'")
             cursor.execute("UPDATE livros SET render = 'prosa' "
                            "WHERE render IN ('auto', '') AND perfil = 'prosa'")
+            cursor.execute("UPDATE livros SET perfil = 'auto' "
+                           "WHERE perfil IN ('tecnico', 'prosa')")
         except sqlite3.Error:
             pass
+        _migrar_categorias(cursor)
     _migrar_json_legado()
+
+
+def _migrar_categorias(cursor):
+    """Categorias gravadas sem acento ate a 2.4 ("Computacao") ganham a
+    grafia atual ("Computação"), a mesma das listas da interface."""
+    from configuracoes import CATEGORIAS, _sem_acento
+    for categoria in CATEGORIAS:
+        antiga = _sem_acento(categoria)
+        if categoria and antiga != categoria:
+            try:
+                cursor.execute("UPDATE livros SET categoria = ? WHERE categoria = ?",
+                               (categoria, antiga))
+            except sqlite3.Error:
+                pass
 
 
 def _aplicar_colunas_novas(cursor):
@@ -274,7 +293,12 @@ def _migrar_json_legado():
                     cursor.execute(
                         "INSERT OR IGNORE INTO configuracoes (chave, valor) VALUES (?, ?)",
                         (f"api_key_{provedor}", chave))
-                os.rename(ARQUIVO_CONFIG, ARQUIVO_CONFIG + ".bkp")
+                # O backup nao leva as chaves: um .bkp em texto puro desfazia
+                # a cifra do banco (elas sao cifradas na primeira leitura).
+                dados.pop("api_keys", None)
+                with open(ARQUIVO_CONFIG + ".bkp", "w", encoding="utf-8") as arquivo:
+                    json.dump(dados, arquivo, ensure_ascii=False, indent=2)
+                os.remove(ARQUIVO_CONFIG)
 
             if os.path.exists(ARQUIVO_BIBLIOTECA):
                 with open(ARQUIVO_BIBLIOTECA, "r", encoding="utf-8") as arquivo:

@@ -89,6 +89,10 @@ class App(ctk.CTk, _MixinDnD):
             except Exception as erro:
                 print(f"[App] Arrastar e soltar indisponivel: {erro}")
 
+        # Fila para as threads de trabalho falarem com a interface sem chamar
+        # o Tk de fora da thread dele (ver ui/componentes.py, na_ui).
+        C.iniciar_fila_ui(self)
+
         inicializar_banco()
         self.banco_config = BancoConfig()
 
@@ -126,7 +130,7 @@ class App(ctk.CTk, _MixinDnD):
         }
         self.tela_ativa = None
 
-        splash.avancar("Quase la…")
+        splash.avancar("Quase lá…")
         self._ligar_atalhos_globais()
         self.protocol("WM_DELETE_WINDOW", self._ao_fechar)
         self.mostrar_tela("estante")
@@ -174,7 +178,7 @@ class App(ctk.CTk, _MixinDnD):
 
             def encontrou(novidade):
                 # Chega na thread de rede: a faixa e montada na thread do Tk.
-                self.after(0, lambda: Modais.faixa_atualizacao(self, novidade))
+                C.na_ui(lambda: Modais.faixa_atualizacao(self, novidade), self)
 
             atualizacao.verificacao_automatica(self.banco_config, encontrou)
         except Exception as erro:
@@ -185,7 +189,7 @@ class App(ctk.CTk, _MixinDnD):
         import os
         caminho = os.path.abspath(caminho)
         if not os.path.exists(caminho):
-            C.Toast.mostrar(self, "Arquivo nao encontrado.", "erro")
+            C.Toast.mostrar(self, "Arquivo não encontrado.", "erro")
             return
         try:
             id_livro = self.pdf_service.gerar_id_unico(caminho)
@@ -200,7 +204,7 @@ class App(ctk.CTk, _MixinDnD):
                 self.banco.adicionar_livro(id_livro, caminho, capa, meta["titulo"],
                                            meta["autor"], meta["total_paginas"])
         except Exception as erro:
-            C.Toast.mostrar(self, f"Nao foi possivel abrir: {erro}", "erro")
+            C.Toast.mostrar(self, f"Não foi possível abrir: {C.mensagem_erro(erro)}", "erro")
             return
         self.mostrar_tela("leitor", id_livro)
 
@@ -228,11 +232,14 @@ class App(ctk.CTk, _MixinDnD):
                     capa = self.pdf_service.extrair_capa(livro["caminho_pdf"],
                                                          livro["id_livro"])
                 # Titulo/autor ja escolhidos (ou renomeados a mao) sao mantidos.
+                # A contagem tambem: quando a extracao falha (senha de outra
+                # conta, arquivo preso pelo OneDrive) ela volta 0, e gravar
+                # esse 0 por cima do valor bom zerava o progresso do livro.
                 self.banco.atualizar_metadados(
                     livro["id_livro"],
                     (livro.get("titulo") or "").strip() or meta["titulo"],
                     (livro.get("autor") or "").strip() or meta["autor"],
-                    meta["total_paginas"], capa)
+                    meta["total_paginas"] or livro.get("total_paginas") or 0, capa)
             except Exception as erro:
                 print(f"[App] Metadados pendentes falharam: {erro}")
 
@@ -394,7 +401,7 @@ class App(ctk.CTk, _MixinDnD):
         x, y, largura, altura = self._area_util()
         metade = largura // 2
         self._posicionar(x if lado == "esquerda" else x + metade, y, metade, altura)
-        C.Toast.mostrar(self, f"Encaixado a {lado}", "info", 1200)
+        C.Toast.mostrar(self, f"Encaixado à {lado}", "info", 1200)
 
     def modo_coluna(self):
         """Faixa estreita na borda direita, sempre visivel: leitura de apoio."""
@@ -470,6 +477,21 @@ class App(ctk.CTk, _MixinDnD):
     # NAVEGACAO ENTRE TELAS
     # =====================================================================
     def mostrar_tela(self, nome, id_livro=None):
+        # Os atalhos da estante (Ctrl+O, Delete, Ctrl+A...) nao podem valer
+        # dentro do leitor; ao voltar, construir_interface religa.
+        estante = self.telas.get("estante")
+        if nome != "estante" and estante is not None:
+            estante.desativar_atalhos()
+
+        if nome == "leitor" and id_livro:
+            # Abrir um livro grande leva um instante: o cursor de espera diz
+            # que o clique foi recebido (antes, a janela so parecia travada).
+            try:
+                self.configure(cursor="watch")
+                self.update_idletasks()
+            except Exception:
+                pass
+
         for tela in self.telas.values():
             tela.pack_forget()
 
@@ -481,7 +503,13 @@ class App(ctk.CTk, _MixinDnD):
             self.title(f"{APP_NOME} {APP_VERSAO}")
             tela.construir_interface()
         elif nome == "leitor" and id_livro:
-            tela.carregar_livro(id_livro)
+            try:
+                tela.carregar_livro(id_livro)
+            finally:
+                try:
+                    self.configure(cursor="")
+                except Exception:
+                    pass
 
     # =====================================================================
     # ATALHOS GLOBAIS
@@ -530,8 +558,8 @@ class App(ctk.CTk, _MixinDnD):
             self.telas["leitor"].alternar_sempre_no_topo()
         else:
             ativo = self.alternar_sempre_no_topo()
-            C.Toast.mostrar(self, "Sempre visivel: ligado" if ativo
-                            else "Sempre visivel: desligado", "ok" if ativo else "info", 1400)
+            C.Toast.mostrar(self, "Sempre visível: ligado" if ativo
+                            else "Sempre visível: desligado", "ok" if ativo else "info", 1400)
 
     # =====================================================================
     # BOAS-VINDAS E ENCERRAMENTO
@@ -541,14 +569,14 @@ class App(ctk.CTk, _MixinDnD):
         self.banco_config.definir_bool("primeira_execucao", False)
         Modais.aviso(
             self.telas["estante"], f"Bem-vindo ao {APP_NOME}",
-            "Adicione um PDF ou EPUB e ele vira um livro refluido: paragrafos remontados, "
-            "cabecalhos removidos e tipografia que voce controla.\n\n"
+            "Adicione um PDF ou EPUB e ele vira um livro refluído: parágrafos remontados, "
+            "cabeçalhos removidos e tipografia que você controla.\n\n"
             "Feito para tela dividida:\n"
             "  Ctrl+Shift+←/→   encaixa em metade da tela\n"
-            "  Alt+C            vira uma coluna estreita a direita\n"
-            "  Ctrl+T           mantem sobre as outras janelas\n"
-            "  F11              modo foco, so o texto\n\n"
-            "A lista completa de atalhos esta em Configuracoes.")
+            "  Alt+C            vira uma coluna estreita à direita\n"
+            "  Ctrl+T           mantém sobre as outras janelas\n"
+            "  F11              modo foco, só o texto\n\n"
+            "F1 mostra a lista completa de atalhos. O tema fica em Configurações.")
 
     def _ao_fechar(self, _=None):
         # Cada etapa isolada: uma falha ao salvar a geometria nao pode impedir
@@ -624,7 +652,7 @@ class Splash:
                     tk.Label(interior, image=self._foto, background=fundo).pack(pady=(46, 14))
                 tk.Label(interior, text=APP_NOME, background=fundo, foreground=T.texto,
                          font=("Segoe UI", 16, "bold")).pack()
-                tk.Label(interior, text=f"versao {APP_VERSAO}", background=fundo,
+                tk.Label(interior, text=f"versão {APP_VERSAO}", background=fundo,
                          foreground=T.texto_suave, font=("Segoe UI", 9)).pack(pady=(2, 18))
 
             self.status = tk.Label(interior, text="Iniciando…", background=fundo,

@@ -274,18 +274,25 @@ def reconhecer_livro(caminho, primeira=0):
 _processos_ocr = {}
 
 
-def reconhecer_em_segundo_plano(caminho, primeira=0):
+def reconhecer_em_segundo_plano(caminho, primeira=0, reiniciar=False):
     """Dispara `reconhecer_livro` num processo a parte, em prioridade baixa.
 
     Processo e nao thread: o reconhecimento segura o Python enquanto roda, e
     numa thread a janela pararia a cada pagina. Um processo por livro.
+    `reiniciar` recomeca a partir de `primeira` (salto pelo sumario): o
+    processo e retomavel, entao nada do que ja foi reconhecido se perde.
     """
     import os
     import subprocess
     import sys
     anterior = _processos_ocr.get(caminho)
     if anterior is not None and anterior.poll() is None:
-        return
+        if not reiniciar:
+            return
+        try:
+            anterior.terminate()
+        except Exception:
+            pass
     if getattr(sys, "frozen", False):
         comando = [sys.executable, "--ocr-livro", caminho, str(int(primeira))]
     else:
@@ -300,6 +307,12 @@ def reconhecer_em_segundo_plano(caminho, primeira=0):
             comando, env=ambiente, creationflags=sem_janela | prioridade_baixa)
     except Exception as erro:
         print(f"[OCR] Nao foi possivel iniciar o reconhecimento de fundo: {erro}")
+
+
+def em_andamento(caminho) -> bool:
+    """Se o reconhecimento de fundo deste livro ainda esta rodando."""
+    processo = _processos_ocr.get(caminho)
+    return processo is not None and processo.poll() is None
 
 
 def encerrar_processos():

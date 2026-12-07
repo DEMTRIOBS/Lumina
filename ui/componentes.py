@@ -5,15 +5,141 @@ Cada widget criado aqui se registra com o mapa "propriedade -> token de cor".
 Quando o tema muda, `repintar_tudo()` percorre o registro e reconfigura tudo --
 por isso trocar de tema repinta o aplicativo inteiro sem reconstruir telas.
 """
+import queue
+import sys
+import threading
 import tkinter as tk
 
 import customtkinter as ctk
 
 import ui.icones as icones
-from configuracoes import ESP, FONTE_UI, RAIO, T
+from configuracoes import (ESP, FONTE_UI, RAIO, T, fundo_legivel,
+                           texto_sobre)
+from core.erros import mensagem_amigavel
+
+# Reexportado para as telas: `C.mensagem_erro(erro)`. Atribuicao (e nao
+# `import ... as`) para o pyflakes nao acusar import sem uso.
+mensagem_erro = mensagem_amigavel
 
 # [(widget, {propriedade: token}), ...]
 _REGISTRO = []
+
+
+# ------------------------------------------------------------ THREAD DO TK
+# O Tk nao e seguro entre threads: `widget.after(0, ...)` chamado de uma
+# thread de trabalho funciona quase sempre -- e de vez em quando derruba o
+# programa com "main thread is not in main loop" ou trava a janela. O caminho
+# seguro e uma fila: a thread de trabalho so enfileira, e a thread do Tk
+# esvazia a fila de tempos em tempos.
+_FILA_UI = queue.Queue()
+_RAIZ_UI = {"raiz": None}
+
+
+def iniciar_fila_ui(raiz):
+    """Liga a fila de tarefas vindas de outras threads (uma vez, no App)."""
+    if _RAIZ_UI["raiz"] is not None:
+        return
+    _RAIZ_UI["raiz"] = raiz
+
+    def drenar():
+        for _ in range(200):           # nunca prende a thread num lote infinito
+            try:
+                funcao = _FILA_UI.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                funcao()
+            except Exception as erro:
+                print(f"[UI] Tarefa vinda de outra thread falhou: {erro}")
+        try:
+            raiz.after(40, drenar)
+        except Exception:
+            pass
+
+    raiz.after(40, drenar)
+
+
+def na_ui(funcao, widget=None):
+    """Executa `funcao` na thread do Tk, chamada de QUALQUER thread."""
+    if threading.current_thread() is threading.main_thread():
+        alvo = widget or _RAIZ_UI["raiz"]
+        try:
+            alvo.after(0, funcao)
+        except Exception:
+            funcao()
+        return
+    if _RAIZ_UI["raiz"] is not None:
+        _FILA_UI.put(funcao)
+        return
+    # Sem a fila (scripts, testes): o melhor que da para fazer.
+    try:
+        widget.after(0, funcao)
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ FONTES
+# Uma CTkFont por (familia, tamanho, peso). Cada rotulo criava a sua: com a
+# estante redesenhada a cada tecla do filtro, eram milhares de objetos Tk.
+_FONTES = {}
+
+
+def fonte(tamanho=12, peso="normal", familia=FONTE_UI):
+    chave = (familia, int(tamanho), peso)
+    existente = _FONTES.get(chave)
+    if existente is None:
+        existente = _FONTES[chave] = ctk.CTkFont(familia, int(tamanho), peso)
+    return existente
+
+
+_fonte = fonte          # dentro de botao(), "fonte" e o nome do parametro
+
+
+# ---------------------------------------------------------------- MONITOR
+def area_util_em(x, y):
+    """(x, y, largura, altura) da area de trabalho do monitor que contem o
+    ponto, em pixels fisicos -- sem a barra de tarefas. None fora do Windows.
+
+    `winfo_screenwidth` so conhece o monitor PRINCIPAL: com a janela no
+    segundo monitor, dicas e modais eram empurrados para o outro.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        user32 = ctypes.windll.user32
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        monitor = user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if monitor and user32.GetMonitorInfoW(ctypes.c_void_p(monitor), ctypes.byref(info)):
+            r = info.rcWork
+            return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    except Exception:
+        pass
+    return None
+
+
+def _area_ou_tela(widget, x, y):
+    area = area_util_em(x, y)
+    if area is not None:
+        return area
+    return (0, 0, widget.winfo_screenwidth(), widget.winfo_screenheight())
+
+
+def escala_de(widget):
+    """Fator de escala do CustomTkinter (pixels fisicos por unidade logica)."""
+    try:
+        return ctk.ScalingTracker.get_window_scaling(widget.winfo_toplevel()) or 1.0
+    except Exception:
+        return 1.0
 
 # Cores do simbolo do Lumina (ciano -> violeta -> laranja). A barra de
 # progresso as usa: e a assinatura visual da marca dentro da leitura.
@@ -149,6 +275,9 @@ def repintar_tudo():
 
 def limpar_registro_mortos():
     _REGISTRO[:] = [(w, m) for w, m in _REGISTRO if _existe(w)]
+    # As barras mortas seguravam a PhotoImage e, pelo master, o cartao
+    # destruido inteiro: a memoria crescia a cada redesenho da estante.
+    _BARRAS[:] = [b for b in _BARRAS if _existe(b)]
 
 
 def _existe(widget):
@@ -220,13 +349,20 @@ class Tooltip:
         self._janela.update_idletasks()
         largura = self._janela.winfo_width()
         altura = self._janela.winfo_height()
-        # Prende a dica dentro da tela: junto da borda direita (as setas
-        # flutuantes ficam la) ela aparecia cortada pela metade.
-        limite_x = self._janela.winfo_screenwidth() - largura - 6
-        limite_y = self._janela.winfo_screenheight() - altura - 6
-        pos_x = max(6, min(x - largura // 2, limite_x))
-        pos_y = min(y, limite_y)
-        self._janela.wm_geometry(f"+{pos_x}+{pos_y}")
+        # Prende a dica dentro do MONITOR onde esta o botao: junto da borda
+        # direita (as setas flutuantes ficam la) ela aparecia cortada, e no
+        # segundo monitor ia parar no principal.
+        ax, ay, aw, ah = _area_ou_tela(self._janela, x, y)
+        pos_x = max(ax + 6, min(x - largura // 2, ax + aw - largura - 6))
+        pos_y = y
+        if pos_y + altura > ay + ah - 6:
+            # Sem espaco embaixo: a dica sobe para cima do botao.
+            try:
+                pos_y = self.widget.winfo_rooty() - altura - 8
+            except Exception:
+                pos_y = ay + ah - altura - 6
+        pos_y = max(ay + 6, pos_y)
+        self._janela.wm_geometry(f"+{int(pos_x)}+{int(pos_y)}")
 
     def _esconder(self):
         if self._janela:
@@ -244,11 +380,20 @@ class Tooltip:
 def botao(pai, texto, comando, largura=130, altura=34, variante="primario",
           icone=None, fonte=None, ancora="center"):
     """variante: primario | secundario | fantasma | perigo"""
+    # Preenchimento ajustado para o texto do botao passar de 4,5:1: o
+    # violeta do Escuro com texto branco dava 3,3 e o vermelho do "perigo",
+    # 3,8. O token continua o mesmo para quem o usa como cor de texto.
     estilos = {
-        "primario":   ("destaque", "destaque_hover", "texto_destaque"),
+        "primario":   (lambda: fundo_legivel(T.destaque, T.texto_destaque),
+                       lambda: fundo_legivel(T.destaque_hover, T.texto_destaque),
+                       "texto_destaque"),
         "secundario": ("superficie_alt", "borda", "texto"),
         "fantasma":   ("transparent", "superficie_alt", "texto"),
-        "perigo":     ("perigo", "destaque_hover", "#FFFFFF"),
+        # Hover proprio: antes o vermelho virava o violeta do destaque bem
+        # na hora do clique -- a acao destrutiva perdia a cor de perigo.
+        "perigo":     (lambda: fundo_legivel(T.perigo, "#FFFFFF"),
+                       lambda: fundo_legivel(T.perigo_hover, "#FFFFFF"),
+                       "#FFFFFF"),
     }
     fundo, hover, cor_texto = estilos.get(variante, estilos["primario"])
     rotulo = f"{icone}  {texto}" if icone and texto else (icone or texto)
@@ -256,13 +401,12 @@ def botao(pai, texto, comando, largura=130, altura=34, variante="primario",
     widget = ctk.CTkButton(
         pai, text=rotulo, command=comando, width=largura, height=altura,
         corner_radius=RAIO["sm"], anchor=ancora,
-        fg_color="transparent" if fundo == "transparent" else getattr(T, fundo),
-        hover_color=getattr(T, hover),
-        text_color=cor_texto if cor_texto.startswith("#") else getattr(T, cor_texto),
-        font=fonte or ctk.CTkFont(FONTE_UI, 12, "bold"),
+        fg_color="transparent" if fundo == "transparent" else _resolver(fundo),
+        hover_color=_resolver(hover),
+        text_color=_resolver(cor_texto),
+        font=fonte or _fonte(12, "bold"),
     )
-    mapa = {"hover_color": hover,
-            "text_color": cor_texto if cor_texto.startswith("#") else cor_texto}
+    mapa = {"hover_color": hover, "text_color": cor_texto}
     if fundo != "transparent":
         mapa["fg_color"] = fundo
     registrar_estilo(widget, **mapa)
@@ -321,8 +465,10 @@ def marcar_ativo(widget, ativo):
 # --------------------------------------------------------------------- ROTULOS
 
 def rotulo(pai, texto, tamanho=12, peso="normal", cor="texto", ancora="w", **kwargs):
+    # Piso de 10 px: as fontes do CustomTkinter sao em PIXEL, e os rotulos
+    # de 9 px (legendas, contadores) ficavam abaixo do legivel a 100%.
     widget = ctk.CTkLabel(pai, text=texto, anchor=ancora,
-                          font=ctk.CTkFont(FONTE_UI, tamanho, peso),
+                          font=fonte(max(10, tamanho), peso),
                           text_color=getattr(T, cor), **kwargs)
     registrar_estilo(widget, text_color=cor)
     return widget
@@ -393,22 +539,62 @@ class Toast:
     _atual = None
 
     @staticmethod
-    def mostrar(mestre, mensagem, tipo="info", duracao=2200):
+    def cores(tipo):
+        """(fundo, texto) do aviso. Texto preto ou branco conforme o fundo:
+        branco sobre o verde do Alto Contraste dava 1,3:1 -- invisivel."""
+        if tipo == "ok":
+            fundo = T.sucesso
+        elif tipo == "erro":
+            fundo = fundo_legivel(T.perigo, "#FFFFFF")
+        else:
+            return T.superficie_alt, T.texto
+        return fundo, texto_sobre(fundo)
+
+    @staticmethod
+    def mostrar(mestre, mensagem, tipo="info", duracao=2200, acao=None):
+        """`acao=(rotulo, comando)` poe um botao no aviso -- e o "Desfazer"
+        das acoes que mexem em varios livros de uma vez."""
         try:
             raiz = mestre.winfo_toplevel()
         except Exception:
             return
         Toast.fechar()
 
-        cor = {"info": T.superficie_alt, "ok": T.sucesso, "erro": T.perigo}.get(tipo, T.superficie_alt)
-        cor_texto = T.texto if tipo == "info" else "#FFFFFF"
+        cor, cor_texto = Toast.cores(tipo)
+        # Quebra dentro da janela: em meia tela ou no modo coluna, um aviso
+        # longo saia cortado nas duas pontas.
+        try:
+            largura = int(raiz.winfo_width() / escala_de(raiz))
+        except Exception:
+            largura = 600
+        quebra = max(180, min(620, largura - 64 - 2 * ESP["lg"]))
+        longo = len(mensagem) > 70
 
-        caixa = ctk.CTkFrame(raiz, fg_color=cor, corner_radius=RAIO["pill"],
+        caixa = ctk.CTkFrame(raiz, fg_color=cor,
+                             corner_radius=RAIO["lg"] if longo else RAIO["pill"],
                              border_width=1, border_color=T.borda)
-        ctk.CTkLabel(caixa, text=mensagem, text_color=cor_texto,
-                     font=ctk.CTkFont(FONTE_UI, 12, "bold")).pack(padx=ESP["lg"], pady=ESP["sm"])
+        if acao:
+            quebra = max(150, quebra - 100)
+        ctk.CTkLabel(caixa, text=mensagem, text_color=cor_texto, wraplength=quebra,
+                     justify="center", font=fonte(12, "bold")).pack(
+            side="left", padx=(ESP["lg"], ESP["sm"] if acao else ESP["lg"]), pady=ESP["sm"])
+        if acao:
+            rotulo_acao, comando = acao
+
+            def executar():
+                Toast.fechar(caixa)
+                comando()
+
+            ctk.CTkButton(caixa, text=rotulo_acao, command=executar, width=86, height=26,
+                          corner_radius=RAIO["sm"], fg_color="transparent",
+                          hover_color=T.borda if tipo == "info" else cor,
+                          border_width=1, border_color=cor_texto, text_color=cor_texto,
+                          font=fonte(12, "bold")).pack(side="left", padx=(0, ESP["md"]),
+                                                       pady=ESP["xs"])
         caixa.place(relx=0.5, rely=0.94, anchor="s")
         Toast._atual = caixa
+        # Tempo para LER: 2,6 s nao bastavam para um resumo de importacao.
+        duracao = min(9000, max(duracao, 55 * len(mensagem), 7000 if acao else 0))
         raiz.after(duracao, lambda: Toast.fechar(caixa))
 
     @staticmethod
@@ -444,17 +630,13 @@ def preparar_modal(modal, titulo, largura, altura, pai=None):
     modal.title(titulo)
     modal.configure(fg_color=T.fundo)
     modal.resizable(True, True)
-    modal.minsize(320, 260)
+    modal.minsize(320, 220)
 
     raiz = None
     if pai is not None:
         try:
             raiz = pai.winfo_toplevel()
-            pai_x, pai_y = raiz.winfo_rootx(), raiz.winfo_rooty()
-            pai_w, pai_h = raiz.winfo_width(), raiz.winfo_height()
-            x = pai_x + (pai_w - largura) // 2
-            y = pai_y + (pai_h - altura) // 3
-            modal.geometry(f"{largura}x{altura}+{max(0, x)}+{max(0, y)}")
+            _posicionar_modal(modal, raiz, largura, altura)
         except Exception:
             modal.geometry(f"{largura}x{altura}")
     else:
@@ -470,6 +652,60 @@ def preparar_modal(modal, titulo, largura, altura, pai=None):
     modal.protocol("WM_DELETE_WINDOW", lambda: fechar_modal(modal))
     modal.after(250, lambda: _apresentar_modal(modal, raiz))
     return modal
+
+
+def _posicionar_modal(modal, raiz, largura, altura):
+    """Centraliza sobre a dona, DENTRO da area util do monitor dela.
+
+    Duas armadilhas da versao anterior: (1) `geometry()` do CustomTkinter
+    multiplica largura e altura pela escala mas nao x e y, e a conta de
+    centralizar misturava as duas unidades -- a 150%, Configuracoes nascia
+    com 180 px fora da tela; (2) nada limitava a altura a area util, e em
+    1366x768 os botoes ficavam atras da barra de tarefas.
+    """
+    escala = escala_de(raiz)
+    pai_x, pai_y = raiz.winfo_rootx(), raiz.winfo_rooty()
+    pai_w, pai_h = raiz.winfo_width(), raiz.winfo_height()
+    ax, ay, aw, ah = _area_ou_tela(raiz, pai_x + pai_w // 2, pai_y + pai_h // 2)
+    titulo = int(32 * escala)              # barra de titulo do Windows
+    largura_px = min(largura * escala, aw - 16)
+    altura_px = min(altura * escala, ah - titulo - 16)
+    x = pai_x + (pai_w - largura_px) // 2
+    y = pai_y + (pai_h - altura_px) // 3
+    x = max(ax, min(x, ax + aw - largura_px))
+    y = max(ay, min(y, ay + ah - altura_px - titulo))
+    modal.geometry(f"{max(1, int(largura_px / escala))}x{max(1, int(altura_px / escala))}"
+                   f"+{int(x)}+{int(y)}")
+    modal._lumina_geo = {"escala": escala, "area": (ax, ay, aw, ah), "titulo": titulo,
+                         "x": int(x), "y": int(y), "largura": largura_px,
+                         "altura": altura_px}
+
+
+def ajustar_ao_conteudo(modal, corpo, folga=None):
+    """Cresce o modal ate caber `corpo` inteiro (nunca encolhe).
+
+    Os modais tinham altura fixa: as boas-vindas tinham 228 px de texto em
+    202 uteis, e o botao "Entendi" ficava com ZERO pixels. Medir o que o
+    conteudo pede resolve para qualquer texto, escala e traducao.
+    """
+    geo = getattr(modal, "_lumina_geo", None)
+    if geo is None:
+        return
+    try:
+        modal.update_idletasks()
+        escala = geo["escala"]
+        folga = (2 * ESP["xl"] if folga is None else folga) * escala
+        pedida = corpo.winfo_reqheight() + folga
+        if pedida <= geo["altura"] + 2:
+            return
+        ax, ay, aw, ah = geo["area"]
+        altura_px = min(pedida, ah - geo["titulo"] - 16)
+        y = max(ay, min(geo["y"], ay + ah - altura_px - geo["titulo"]))
+        modal.geometry(f"{int(geo['largura'] / escala)}x{int(altura_px / escala)}"
+                       f"+{geo['x']}+{int(y)}")
+        geo.update(altura=altura_px, y=int(y))
+    except Exception:
+        pass
 
 
 def _apresentar_modal(modal, raiz, tentativa=0):
@@ -532,7 +768,7 @@ def pedir_senha(pai, nome_arquivo, validar):
     entrada.pack(fill="x")
     modal.after(320, lambda: entrada.focus_set() if _existe(entrada) else None)
 
-    aviso = rotulo(corpo, "", 10, "normal", "perigo")
+    aviso = rotulo(corpo, "", 11, "normal", "perigo")
     aviso.pack(fill="x", pady=(ESP["xs"], 0))
 
     def confirmar(_=None):
@@ -549,10 +785,11 @@ def pedir_senha(pai, nome_arquivo, validar):
         fechar_modal(modal)
 
     acoes = quadro(corpo, "transparent")
-    acoes.pack(side="bottom", fill="x")
+    acoes.pack(side="bottom", fill="x", pady=(ESP["md"], 0))
     botao(acoes, "Abrir", confirmar, largura=130).pack(side="right")
     botao(acoes, "Cancelar", lambda: fechar_modal(modal), largura=110,
           variante="secundario").pack(side="right", padx=ESP["sm"])
     modal.bind("<Return>", confirmar)
+    ajustar_ao_conteudo(modal, corpo)
     modal.wait_window()
     return resultado["senha"]

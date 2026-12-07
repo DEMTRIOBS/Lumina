@@ -67,7 +67,7 @@ class OfflineAssistant(AIProvider):
         frases = _frases(text)
         if len(frases) < 2:
             return ("Texto curto demais para resumir.\n\n"
-                    "Paginas de abertura de capitulo e paginas digitalizadas costumam "
+                    "Páginas de abertura de capítulo e páginas digitalizadas costumam "
                     "cair nesse caso.")
 
         frequencia = Counter(_termos(text))
@@ -95,7 +95,7 @@ class OfflineAssistant(AIProvider):
         melhores = sorted(pontuados, key=lambda item: item[0], reverse=True)[:quantidade]
         melhores.sort(key=lambda item: item[1])      # devolve na ordem do texto
 
-        linhas = ["Resumo extraido da pagina:", ""]
+        linhas = ["Resumo extraído da página:", ""]
         linhas += [f"• {frase.rstrip('.')}." for _, _, frase in melhores]
         return "\n".join(linhas)
 
@@ -158,8 +158,8 @@ class OfflineAssistant(AIProvider):
                     cards.append(f"P: {lacuna}\nR: {alvo}")
 
         if not cards:
-            return ["Nao consegui montar flashcards com esta pagina.\n\n"
-                    "Paginas com pouco texto corrido, tabelas ou formulas costumam "
+            return ["Não consegui montar flashcards com esta página.\n\n"
+                    "Páginas com pouco texto corrido, tabelas ou fórmulas costumam "
                     "render pouco no modo offline."]
         return cards
 
@@ -169,15 +169,15 @@ class OfflineAssistant(AIProvider):
         conceitos = ", ".join(self.keywords(text)[:5])
         return (f"{resumo}\n\n"
                 f"Conceitos centrais: {conceitos}.\n\n"
-                "Observacao: o modo offline analisa o texto estatisticamente, sem "
-                "reescreve-lo. Para explicacoes em linguagem propria, configure uma "
-                "chave de API ou o Ollama em Configuracoes.")
+                "Observação: o modo offline analisa o texto estatisticamente, sem "
+                "reescrevê-lo. Para explicações em linguagem própria, configure uma "
+                "chave de API ou o Ollama em Configurações.")
 
     # ------------------------------------------------------------------- Q&A
     def ask_question(self, text, question):
         frases = _frases(text)
         if not frases:
-            return "Nao ha texto suficiente nesta pagina para procurar a resposta."
+            return "Não ha texto suficiente nesta página para procurar a resposta."
 
         termos_pergunta = set(_termos(question))
         if not termos_pergunta:
@@ -197,16 +197,16 @@ class OfflineAssistant(AIProvider):
             melhores.append((sum(pesos[t] for t in comuns), indice, frase))
 
         if not melhores:
-            return ("Nao encontrei nada relacionado a essa pergunta nesta pagina.\n\n"
+            return ("Não encontrei nada relacionado a essa pergunta nesta página.\n\n"
                     "Dica: use Ctrl+F para buscar o termo no livro inteiro.")
 
         melhores.sort(reverse=True)
-        partes = ["Trechos desta pagina que respondem a sua pergunta:", ""]
+        partes = ["Trechos desta página que respondem a sua pergunta:", ""]
         for _, indice, frase in melhores[:3]:
             contexto = ""
             if indice + 1 < total_frases and len(frase) < 140:
                 contexto = " " + frases[indice + 1]
             partes.append(f"• …{frase}{contexto}")
         partes.append("")
-        partes.append("(Modo offline: os trechos sao localizados no texto, nao reescritos.)")
+        partes.append("(Modo offline: os trechos são localizados no texto, não reescritos.)")
         return "\n".join(partes)

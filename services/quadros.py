@@ -64,28 +64,17 @@ def _pagina_em_cinza(documento, numero, escala):
 
 def _linhas_claras(imagem, horizontal=True):
     """Indices das linhas (ou colunas) majoritariamente claras."""
-    largura, altura = imagem.size
-    dados = imagem.load()
-    claras = []
-    if horizontal:
-        minimo = int(largura * _FRACAO_CALHA)
-        for y in range(altura):
-            contagem = 0
-            for x in range(largura):
-                if dados[x, y] >= _LIMIAR_CLARO:
-                    contagem += 1
-            if contagem >= minimo:
-                claras.append(y)
-    else:
-        minimo = int(altura * _FRACAO_CALHA)
-        for x in range(largura):
-            contagem = 0
-            for y in range(altura):
-                if dados[x, y] >= _LIMIAR_CLARO:
-                    contagem += 1
-            if contagem >= minimo:
-                claras.append(x)
-    return claras
+    # Binariza (1 = claro) e conta por linha com bytes.count, que roda em C.
+    # O laco pixel a pixel em Python custava ~160 mil acessos por pagina, em
+    # cada nivel do corte recursivo. Colunas viram linhas pela transposta.
+    binaria = imagem.point(lambda v: 1 if v >= _LIMIAR_CLARO else 0)
+    if not horizontal:
+        binaria = binaria.transpose(Image.Transpose.TRANSPOSE)
+    largura, altura = binaria.size
+    dados = binaria.tobytes()
+    minimo = int(largura * _FRACAO_CALHA)
+    return [y for y in range(altura)
+            if dados[y * largura:(y + 1) * largura].count(1) >= minimo]
 
 
 def _faixas(indices, espessura_min=_ESPESSURA_MIN):

@@ -7,6 +7,8 @@ imprime limpo.
 """
 import time
 
+from core.texto import plural
+
 
 def _capitulo_por_pagina(sumario):
     """Funcao pagina(0-based) -> titulo do capitulo em que ela esta."""
@@ -40,7 +42,7 @@ def gerar_markdown(livro, grifos, notas, marcadores, sumario=None):
     marcadores: [(pagina, rotulo)]
     sumario: get_toc() do PyMuPDF, para agrupar por capitulo
     """
-    titulo = (livro.get("titulo") or "Sem titulo").strip()
+    titulo = (livro.get("titulo") or "Sem título").strip()
     autor = (livro.get("autor") or "").strip()
     capitulo = _capitulo_por_pagina(sumario)
 
@@ -49,8 +51,9 @@ def gerar_markdown(livro, grifos, notas, marcadores, sumario=None):
         saida.append(f"*{autor}*")
     saida.append("")
     saida.append(f"Exportado pelo Lumina em {time.strftime('%d/%m/%Y %H:%M')} · "
-                 f"{len(grifos)} grifo(s) · {len(notas)} anotacao(oes) · "
-                 f"{len(marcadores)} marcador(es)")
+                 f"{plural(len(grifos), 'grifo')} · "
+                 f"{plural(len(notas), 'anotação', 'anotações')} · "
+                 f"{plural(len(marcadores), 'marcador', 'marcadores')}")
     saida.append("")
 
     # Grifos e notas lado a lado, pagina por pagina: a nota da pagina
@@ -62,7 +65,7 @@ def gerar_markdown(livro, grifos, notas, marcadores, sumario=None):
         por_pagina.setdefault(int(pagina), {"grifos": [], "nota": ""})["nota"] = texto
 
     if por_pagina:
-        saida.append("## Grifos e anotacoes")
+        saida.append("## Grifos e anotações")
         saida.append("")
         capitulo_atual = None
         for pagina in sorted(por_pagina):
@@ -71,7 +74,7 @@ def gerar_markdown(livro, grifos, notas, marcadores, sumario=None):
                 saida.append(f"### {cap}")
                 saida.append("")
                 capitulo_atual = cap
-            saida.append(f"**Pagina {pagina + 1}**")
+            saida.append(f"**Página {pagina + 1}**")
             saida.append("")
             for trecho in por_pagina[pagina]["grifos"]:
                 saida.append(_citar(trecho))
@@ -87,11 +90,11 @@ def gerar_markdown(livro, grifos, notas, marcadores, sumario=None):
         for pagina, rotulo in marcadores:
             cap = capitulo(int(pagina))
             detalhe = rotulo or cap
-            saida.append(f"- Pagina {int(pagina) + 1}" + (f" — {detalhe}" if detalhe else ""))
+            saida.append(f"- Página {int(pagina) + 1}" + (f" — {detalhe}" if detalhe else ""))
         saida.append("")
 
     if not por_pagina and not marcadores:
-        saida.append("_Nenhum grifo, anotacao ou marcador neste livro ainda._")
+        saida.append("_Nenhum grifo, anotação ou marcador neste livro ainda._")
         saida.append("")
 
     return "\n".join(saida)

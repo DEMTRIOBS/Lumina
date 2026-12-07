@@ -53,6 +53,43 @@ class BancoBiblioteca:
     def existe(self, id_livro) -> bool:
         return self.obter_livro(id_livro) is not None
 
+    def contar_livros(self) -> int:
+        """Total da biblioteca -- a arvore so precisa do numero, e montar a
+        estante inteira (com os contadores agregados) para isso era caro."""
+        with conexao() as conn:
+            linha = conn.execute("SELECT COUNT(*) AS n FROM livros").fetchone()
+        return int(linha["n"]) if linha else 0
+
+    def posicoes_de_leitura(self, ids_livro):
+        """{id_livro: {"pagina_atual", "rolagem"}} -- fotografia para desfazer
+        operacoes em lote que mexem no progresso (ex.: marcar como lido)."""
+        ids = [str(i) for i in ids_livro]
+        if not ids:
+            return {}
+        with conexao() as conn:
+            linhas = conn.execute(f"""
+                SELECT id_livro, pagina_atual, rolagem FROM livros
+                 WHERE id_livro IN ({','.join('?' * len(ids))})
+            """, ids).fetchall()
+        return {linha["id_livro"]: {"pagina_atual": int(linha["pagina_atual"] or 0),
+                                    "rolagem": int(linha["rolagem"] or 0)}
+                for linha in linhas}
+
+    def restaurar_posicoes(self, posicoes) -> int:
+        """Devolve as posicoes guardadas por `posicoes_de_leitura`.
+
+        Nao passa por definir_pagina de proposito: voltar a posicao nao e
+        leitura, entao nao soma no diario nem mexe em data_ultimo_acesso.
+        """
+        if not posicoes:
+            return 0
+        with conexao() as conn:
+            cursor = conn.executemany(
+                "UPDATE livros SET pagina_atual = ?, rolagem = ? WHERE id_livro = ?",
+                [(int(p.get("pagina_atual") or 0), max(0, int(p.get("rolagem") or 0)), id_livro)
+                 for id_livro, p in posicoes.items()])
+            return cursor.rowcount
+
     # ------------------------------------------------------------------ escrita
     def adicionar_livro(self, id_livro, caminho, capa, titulo, autor, total_paginas,
                         id_pasta=None):
@@ -242,9 +279,12 @@ class BancoBiblioteca:
         if segundos <= 0:
             return
         with conexao() as conn:
+            # data_ultimo_acesso tambem: quem le um livro so rolando (sem
+            # trocar de pagina) nao subia para o topo de "Continuar lendo".
             conn.execute(
-                "UPDATE livros SET segundos_lidos = COALESCE(segundos_lidos, 0) + ? "
-                "WHERE id_livro = ?", (int(segundos), id_livro))
+                "UPDATE livros SET segundos_lidos = COALESCE(segundos_lidos, 0) + ?, "
+                "data_ultimo_acesso = ? WHERE id_livro = ?",
+                (int(segundos), time.strftime("%Y-%m-%d %H:%M:%S"), id_livro))
             self._somar_diario(conn, id_livro, int(segundos), 0)
 
     # ------------------------------------------------------- diario de leitura

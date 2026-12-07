@@ -225,7 +225,7 @@ class DetectorFiguras(Detector):
         if not lista:
             return {"estrutura": {"figuras": 0}}
         itens = [{"rotulo": (f"{f.tipo.capitalize()} {f.numero}".strip()
-                             if f.numero else f"Pagina {f.pagina + 1}"),
+                             if f.numero else f"Página {f.pagina + 1}"),
                   "detalhe": (f.legenda or "")[:70], "pagina": f.pagina}
                  for f in lista]
         return {"estrutura": {"figuras": len(lista)},

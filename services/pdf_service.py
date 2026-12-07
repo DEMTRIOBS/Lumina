@@ -69,6 +69,9 @@ _VERSAO_PAGINACAO = "a5v1"            # muda se _LAYOUT_REFLUIVEL mudar
 _PRODUTOR_EPUB = "Lumina EPUB paginado"
 _em_preparo = set()
 _trava_preparo = threading.Lock()
+# Um paginador por vez: importar 10 EPUBs disparava 10 processos de ~150 MB
+# ao mesmo tempo e travava maquinas modestas. Os demais esperam na fila.
+_vaga_paginacao = threading.Semaphore(1)
 
 
 def _pasta_epub():
@@ -91,6 +94,50 @@ def epub_pronto(caminho):
         return destino if os.path.exists(destino) else None
     except Exception:
         return None
+
+
+def apagar_caches(id_livro, caminho=None):
+    """Apaga o que o livro deixou em %APPDATA%\\Lumina fora do banco.
+
+    Indice, OCR, EPUB paginado e sumario ficavam para tras ao remover um
+    livro: centenas de MB orfaos depois de uma limpeza na estante. Rode fora
+    da thread da interface -- o OCR de um livro grande sao milhares de
+    arquivos.
+    """
+    import glob
+    import shutil
+    from configuracoes import user_path
+
+    def sem_erro(funcao, alvo):
+        try:
+            funcao(alvo)
+        except OSError:
+            pass
+
+    if not id_livro or not re.fullmatch(r"[0-9a-f]{32}", str(id_livro)):
+        return          # so ids de conteudo: nada de apagar por padrao solto
+    identidades = [id_livro]
+    if caminho and str(caminho).lower().endswith(".epub"):
+        # O OCR de um EPUB e guardado pelo id do PDF paginado.
+        paginado = epub_pronto(caminho)
+        if paginado:
+            identidades.append(PDFService.gerar_id_unico(paginado))
+        for arquivo in glob.glob(os.path.join(user_path("epub_paginado"),
+                                              f"{glob.escape(id_livro)}_*.pdf")):
+            sem_erro(os.remove, arquivo)
+        if paginado:
+            sem_erro(os.remove, paginado)
+    sem_erro(os.remove, os.path.join(user_path("indices"), f"{id_livro}.lumina"))
+    for ident in identidades:
+        for pasta in glob.glob(os.path.join(user_path("ocr_cache"),
+                                            f"{glob.escape(ident)}_*")):
+            shutil.rmtree(pasta, ignore_errors=True)
+    if caminho:
+        try:
+            from services import sumario
+            sem_erro(os.remove, sumario._arquivo_cache(caminho))
+        except Exception:
+            pass
 
 
 def veio_de_epub(doc) -> bool:
@@ -235,8 +282,12 @@ def preparar_epub(caminho, ao_terminar=None):
             # subprocess.run espera SEM segurar o Python: a janela segue viva.
             # Sem a splash do executavel: o processo auxiliar nao tem janela.
             ambiente = dict(os.environ, PYINSTALLER_SUPPRESS_SPLASH_SCREEN="1")
-            subprocess.run(comando, timeout=600, env=ambiente,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            with _vaga_paginacao:
+                # Outro preparo pode ter gerado o mesmo destino enquanto
+                # esperavamos a vaga.
+                if not epub_pronto(caminho):
+                    subprocess.run(comando, timeout=600, env=ambiente,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             ok = os.path.exists(destino)
         except Exception as erro:
             print(f"[PDFService] Paginacao do EPUB falhou: {erro}")
@@ -480,10 +531,16 @@ class PDFService:
     # ---------------------------------------------------------------- sumario
     @staticmethod
     def obter_sumario(documento):
+        """Embutido; sem ele, o sumario impresso ou o montado pelos titulos
+        (ver services/sumario.py)."""
         try:
-            return documento.get_toc() or []
+            from services import sumario
+            return sumario.obter(documento)
         except Exception:
-            return []
+            try:
+                return documento.get_toc() or []
+            except Exception:
+                return []
 
     @staticmethod
     def contar_palavras_amostra(documento, amostra: int = 12) -> float:

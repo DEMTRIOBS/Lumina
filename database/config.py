@@ -113,8 +113,25 @@ class BancoConfig:
     def definir_provedor(self, provedor):
         self.definir("provedor_ia", provedor)
 
+    # Chave de API e dinheiro da pessoa: fica cifrada com o DPAPI (a conta do
+    # Windows), nao em texto puro no banco -- copiar o meu_leitor.db para
+    # outro lugar nao entrega mais as chaves.
+    _PREFIXO_CIFRADO = "dpapi:"
+
     def obter_chave(self, provedor):
-        return self.obter(f"api_key_{provedor}", "")
+        from database import cofre
+        valor = self.obter(f"api_key_{provedor}", "") or ""
+        if valor.startswith(self._PREFIXO_CIFRADO):
+            return cofre.decifrar(valor[len(self._PREFIXO_CIFRADO):]) or ""
+        if valor and cofre.disponivel():
+            # Chave gravada em texto puro ate a 2.4: cifra na primeira leitura.
+            self.definir_chave(provedor, valor)
+        return valor
 
     def definir_chave(self, provedor, chave):
-        self.definir(f"api_key_{provedor}", chave or "")
+        from database import cofre
+        chave = (chave or "").strip()
+        cifrado = cofre.cifrar(chave) if chave else None
+        # Fora do Windows nao ha DPAPI: guarda como antes (unica opcao).
+        self.definir(f"api_key_{provedor}",
+                     self._PREFIXO_CIFRADO + cifrado if cifrado else chave)

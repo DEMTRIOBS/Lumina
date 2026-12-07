@@ -82,8 +82,11 @@ def migrar_dados_locais(nomes_arquivos, nomes_pastas):
                 if nome.endswith(".db"):
                     # backup() do SQLite le o banco junto com o -wal: copiar so
                     # o .db perdia o que ainda nao tinha sido consolidado.
+                    # closing(): o `with` do sqlite3 so faz commit, nao fecha.
                     import sqlite3
-                    with sqlite3.connect(origem) as fonte, sqlite3.connect(destino) as alvo:
+                    from contextlib import closing
+                    with closing(sqlite3.connect(origem)) as fonte, \
+                            closing(sqlite3.connect(destino)) as alvo:
                         fonte.backup(alvo)
                 else:
                     import shutil

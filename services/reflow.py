@@ -101,8 +101,10 @@ _MAX_CHARS_FIGURA = 600
 # codigo, nao diagrama. Virar imagem ali tiraria o realce e o botao de copiar.
 _MAX_MONO_FIGURA = 0.40
 
+# Letra como marcador ("a) ", "b. ") nunca vem seguida de numero: "p. 133)"
+# e a citacao de pagina que sobrou no comeco da linha, nao item de lista.
 _RE_MARCADOR = re.compile(r"^\s*([•‣◦⁃∙•·▪●◦\-\*–—]|"
-                          r"\(?\d{1,2}[\.\)]|[a-zA-Z][\.\)])\s+")
+                          r"\(?\d{1,2}[\.\)]|[a-zA-Z][\.\)](?!\s+\d))\s+")
 
 # Faixas Unicode de escritas que nao aparecem num livro latino. Quando um PDF
 # usa fonte embutida sem tabela ToUnicode completa, o extrator devolve o
@@ -370,6 +372,220 @@ def _marcar_legendas(blocos) -> None:
             bloco.tipo = "legenda"
 
 
+def _unificar_citacoes(blocos) -> None:
+    """Linha curta em letra menor colada a uma citacao e parte DELA.
+
+    Uma citacao longa em itens ("Frequencia - Sempre; ...", "Valor - Muito
+    alto; ...") saia alternando nota e citacao: o item de uma linha so nao
+    tinha como saber que estava dentro do recuo. Nota de rodape de verdade
+    ("1 Disponivel em: ...") e legenda ficam como estao.
+    """
+    mudou = True
+    while mudou:
+        mudou = False
+        for indice, bloco in enumerate(blocos):
+            if bloco.tipo != "nota" or _RE_NOTA_RODAPE.match(bloco.texto or ""):
+                continue
+            vizinhos = blocos[max(0, indice - 1):indice] + blocos[indice + 1:indice + 2]
+            if any(v.tipo == "citacao" for v in vizinhos):
+                bloco.tipo = "citacao"
+                mudou = True
+
+
+# ------------------------------------------------------ notas de rodape
+_RE_MARCA_NOTA = re.compile(r"\d{1,2}|[*†‡]{1,3}")
+# A propria nota no pe da pagina: "1 Disponivel em: ..." ou "¹Texto".
+_RE_NOTA_COM_NUMERO = re.compile(r"^\s*(\d{1,2}|[*†‡]{1,3})[.)]?\s*(?=[^\W\d_<\"'(])(.+)$",
+                                 re.DOTALL)
+
+
+def _chamadas_de_nota(linha, tamanho_linha) -> list:
+    """[(prefixo, marca)] das chamadas de nota de uma linha.
+
+    Chamada = numero (ou asterisco) colado a palavra anterior, sem espaco, e
+    menor que o texto (o OCR nao marca sobrescrito; o tamanho denuncia) ou
+    marcado como sobrescrito pelo PDF. O prefixo -- o fim da palavra antes
+    dela -- e o que permite achar a chamada de novo depois que as linhas
+    viram um paragrafo."""
+    saida = []
+    anterior = ""
+    for span in linha.get("spans", []):
+        texto = span.get("text", "")
+        if not texto:
+            continue
+        marca = texto.strip()
+        pequeno = (bool(span.get("flags", 0) & 1)
+                   or (tamanho_linha and span.get("size", 0) <= tamanho_linha * 0.78))
+        if (marca and pequeno and _RE_MARCA_NOTA.fullmatch(marca)
+                and anterior and not anterior[-1].isspace() and not texto[0].isspace()
+                and (anterior[-1].isalpha() or anterior[-1] in ").,;:\"'”»")):
+            saida.append((anterior[-10:] + marca, marca))
+        anterior += texto
+    return saida
+
+
+def _localizar_chamadas(texto, chamadas) -> list:
+    """(inicio, fim, marca) de cada chamada no texto ja refluido."""
+    saida, cursor = [], 0
+    for prefixo, marca in chamadas:
+        alvo = _limpar(prefixo)
+        if len(alvo) < len(marca) + 1:
+            continue
+        posicao = texto.find(alvo, cursor)
+        if posicao < 0:
+            continue
+        fim = posicao + len(alvo)
+        inicio = fim - len(marca)
+        if texto[inicio:fim] == marca:
+            saida.append((inicio, fim, marca))
+            cursor = fim
+    return saida
+
+
+def _ligar_notas(blocos) -> None:
+    """Troca a marca de cada chamada pelo texto da nota da MESMA pagina.
+
+    Chamada sem nota correspondente (expoente de formula, numero que so
+    parecia sobrescrito) e descartada: so vira link o que tem destino."""
+    textos = {}
+    for bloco in blocos:
+        if bloco.tipo == "nota" and bloco.texto:
+            achado = _RE_NOTA_COM_NUMERO.match(bloco.texto)
+            if achado:
+                textos.setdefault(achado.group(1), achado.group(2).strip())
+    for bloco in blocos:
+        if bloco.notas:
+            bloco.notas = [(ini, fim, textos[marca]) for ini, fim, marca in bloco.notas
+                           if marca in textos]
+
+
+# ------------------------------------------------- correcao do texto do OCR
+_RE_PALAVRA_OCR = re.compile(r"[^\W\d_]+")
+# Padroes que o portugues nao tem: "sâo"/"nâo" (o ^ no lugar do til) e o
+# acento que o OCR poe no "-iam" do imperfeito ("poderíam"). "saíam" e
+# "caíam" tem vogal antes do í e ficam.
+_RE_AO_CIRCUNFLEXO = re.compile(r"(?<=[^\W\d_])âo\b")
+_RE_IAM_ACENTUADO = re.compile(r"\b([^\W\d_]*[bcdfghjklmnpqrstvwxz])íam\b")
+# Zero no lugar do "O" no comeco da frase ("0 usuario sabe onde esta?").
+_RE_ZERO_INICIO = re.compile(r"(^|[.!?:]\s+)0(?=\s+[a-zà-ÿ])")
+_RE_UNIDADE_ANTES = re.compile(r"\d\s?$")
+# Palavras de verdade que as trocas transformariam em OUTRA palavra de
+# verdade ("urna" -> "uma", "em torno" -> "em tomo", "cache hit" -> "bit"):
+# num livro onde a forma "certa" e muito mais comum, a regra de frequencia
+# sozinha nao as protege.
+_PALAVRAS_REAIS = frozenset(
+    "urna urnas torno retorno retornos corno cornos torna tornam tornar tornou "
+    "tornei tornado tornada tornados tornadas tornando "
+    "hit hits hack hacks hash hall halls hand hands hold hat hats hot hora horas".split())
+
+
+def _vocabulario_do_livro(doc) -> Counter:
+    """Palavras do livro inteiro, com a contagem (diferencia maiusculas).
+
+    Hifen de quebra de linha e desfeito antes de contar, senao os pedacos
+    ("estrutu" + "rada") entrariam como palavras."""
+    vocabulario = Counter()
+    for numero in range(len(doc)):
+        try:
+            bruto = doc.load_page(numero).get_text("text")
+        except Exception:
+            continue
+        bruto = re.sub(r"[\xad-]\s*\n\s*", "", bruto)
+        vocabulario.update(_RE_PALAVRA_OCR.findall(bruto))
+    return vocabulario
+
+
+def _mapa_de_correcoes(vocabulario: Counter):
+    """(mapa_minusculo, mapa_exato, contagem_minuscula) das trocas do OCR.
+
+    So entra a troca em que a forma certa e MUITO mais frequente no proprio
+    livro que a errada -- e o livro que diz o que e palavra, nao uma lista
+    de fora: "dc" 16 vezes contra "de" 2409; "hugs" 1 contra "bugs" 5."""
+    minusculas = Counter()
+    for palavra, quantas in vocabulario.items():
+        minusculas[palavra.lower()] += quantas
+
+    def aceita(errada, certa):
+        n_errada, n_certa = minusculas[errada.lower()], minusculas[certa.lower()]
+        if n_certa < 3:
+            return False
+        return n_certa >= (5 * n_errada if n_errada <= 3 else 15 * n_errada)
+
+    mapa = {}
+    for palavra in minusculas:
+        if len(palavra) < 2 or palavra in _PALAVRAS_REAIS:
+            continue
+        candidatas = []
+        for i, letra in enumerate(palavra):
+            if letra == "c":                       # c <-> e: "dc", "cm"
+                candidatas.append(palavra[:i] + "e" + palavra[i + 1:])
+        for errado, certo in (("rn", "m"), ("fi", "ft")):   # "rnais", "sofiware"
+            inicio = palavra.find(errado)
+            while inicio >= 0:
+                candidatas.append(palavra[:inicio] + certo + palavra[inicio + len(errado):])
+                inicio = palavra.find(errado, inicio + 1)
+        if palavra[0] == "h":                      # h <-> b: "hugs", "hackend"
+            candidatas.append("b" + palavra[1:])
+        validas = [c for c in candidatas if aceita(palavra, c)]
+        if validas:
+            mapa[palavra] = max(validas, key=lambda c: minusculas[c])
+    exato = {}
+    for palavra in vocabulario:
+        # "H" maiusculo no lugar de "fl": "Huxo" = fluxo.
+        if (len(palavra) >= 3 and palavra[0] == "H" and palavra[1:].islower()
+                and palavra.lower() not in _PALAVRAS_REAIS):
+            certa = "fl" + palavra[1:]
+            if aceita(palavra, certa):
+                exato[palavra] = certa
+    return mapa, exato, minusculas
+
+
+def _corrigir_texto_ocr(texto, mapa, exato, minusculas) -> str:
+    texto = _RE_AO_CIRCUNFLEXO.sub("ão", texto)
+    texto = _RE_IAM_ACENTUADO.sub(r"\1iam", texto)
+    texto = _RE_ZERO_INICIO.sub(r"\1O", texto)
+
+    def trocar(achado):
+        palavra = achado.group(0)
+        if palavra in exato:
+            return exato[palavra]
+        # Sigla ("DC", "CRM") fica: as confusoes do OCR (c/e, rn/m, h/b) sao
+        # de letra minuscula.
+        if len(palavra) > 1 and palavra.isupper():
+            return palavra
+        certa = mapa.get(palavra.lower())
+        if not certa:
+            return palavra
+        # "10 cm" e unidade, nao "em" mal lido.
+        if _RE_UNIDADE_ANTES.search(texto[max(0, achado.start() - 3):achado.start()]):
+            return palavra
+        if palavra[0].isupper():
+            return certa[0].upper() + certa[1:]
+        return certa
+
+    texto = _RE_PALAVRA_OCR.sub(trocar, texto)
+
+    # Hifen que o OCR perdeu na quebra de linha: "estrutu rada". Os dois
+    # pedacos sao raros (aparecem so ali) e juntos formam palavra do livro.
+    palavras = list(_RE_PALAVRA_OCR.finditer(texto))
+    if len(palavras) < 2:
+        return texto
+    partes, cursor, i = [], 0, 0
+    while i < len(palavras) - 1:
+        a, b = palavras[i], palavras[i + 1]
+        if (texto[a.end():b.start()] == " " and len(a.group()) >= 2 and len(b.group()) >= 2
+                and b.group()[0].islower()
+                and minusculas[a.group().lower()] <= 1 and minusculas[b.group().lower()] <= 1
+                and minusculas[(a.group() + b.group()).lower()] >= 1):
+            partes.append(texto[cursor:a.end()])
+            cursor = b.start()
+            i += 2
+            continue
+        i += 1
+    partes.append(texto[cursor:])
+    return "".join(partes)
+
+
 def _assinatura_imagem(caixa, bloco):
     """Identidade de uma imagem para efeito de recorrencia.
 
@@ -409,6 +625,10 @@ class Bloco:
     # pagina seguinte "teligencia"). O leitor usa isso para costurar o
     # paragrafo que atravessa a quebra de pagina sem espaco no meio.
     hifen_final: bool = False
+    # Chamadas de nota de rodape ("...grifo do original)¹:"): (inicio, fim,
+    # texto da nota), com deslocamentos relativos ao texto do bloco, como
+    # `mono`. A interface sobe o numero e abre a nota com um clique.
+    notas: List[tuple] = field(default_factory=list)
 
 
 @dataclass
@@ -727,6 +947,10 @@ def _formatar_codigo(codigo):
 
 
 _RE_NUM_SECAO = re.compile(r"^\d{1,2}(?:\.\d{1,3})+\.?$")
+_RE_FIM_PAGINA_SUMARIO = re.compile(r"[^\W\d_][\s.…]+\d{1,4}\s*$")
+_RE_INICIO_SECAO = re.compile(r"^\s*\d{1,2}(?:\.\d{1,2})+\.?\s+[^\W\d_]")
+# Nota de rodape: numero de chamada e texto ("1 Disponivel em: ...").
+_RE_NOTA_RODAPE = re.compile(r"^\s*(?:\d{1,2}|\*{1,3})\s+\S")
 _RE_CAPITULO = re.compile(r"^(?:cap[ií]tulo|chapter)\s+\d{1,3}$", re.IGNORECASE)
 
 
@@ -824,6 +1048,70 @@ def _mesma_faixa(caixa_grupo, caixa, limite_folga) -> bool:
     return (caixa[0] - caixa_grupo[2]) <= limite_folga
 
 
+_RE_SUFIXO_FONTE = re.compile(r"(?:psmt|mt|ps|std|pro|lt)$")
+# Programas que gravam a camada de texto invisivel do OCR sobre a foto da
+# pagina. Basta um deles no produtor/criador para confirmar a camada.
+_PRODUTORES_OCR = ("finereader", "abbyy", "tesseract", "ocrmypdf", "paper capture",
+                   "readiris", "omnipage", "scansnap", "naps2", "pdfsandwich",
+                   "clearscan", "ocr")
+
+
+def _familia_fonte(nome: str) -> str:
+    """'TimesNewRomanPSMT' -> 'timesnewroman'; 'Arial-BoldMT' -> 'arial'.
+
+    No OCR a familia e o unico sinal tipografico estavel: o ABBYY escolhe uma
+    fonte por TRECHO da pagina (corpo, citacao, titulo), enquanto o tamanho
+    oscila palavra a palavra."""
+    nome = (nome or "").split("+")[-1]
+    nome = re.split(r"[-,]", nome, maxsplit=1)[0].lower().replace(" ", "")
+    return _RE_SUFIXO_FONTE.sub("", nome)
+
+
+def _tamanho_tipico(linha) -> float:
+    """Tamanho da linha pela MEDIANA ponderada pelos caracteres.
+
+    Na camada de OCR cada palavra tem um tamanho estimado (14,3 / 19,7 / 15,0
+    na mesma linha do corpo) e o espaco entre elas vira um span com tamanho
+    absurdo. O maximo -- que serve ao PDF nativo, onde todo span da linha tem
+    o mesmo tamanho -- transformava paragrafos inteiros em titulo."""
+    pesos = []
+    for span in linha.get("spans", []):
+        n = len(span.get("text", "").strip())
+        if n:
+            pesos.append((span.get("size", 0.0), n))
+    if not pesos:
+        return 0.0
+    pesos.sort()
+    metade = sum(n for _t, n in pesos) / 2
+    acumulado = 0
+    for tamanho, n in pesos:
+        acumulado += n
+        if acumulado >= metade:
+            return tamanho
+    return pesos[-1][0]
+
+
+def _familia_da_linha(linha) -> str:
+    """Familia de fonte que cobre mais caracteres da linha."""
+    pesos = Counter()
+    for span in linha.get("spans", []):
+        n = len(span.get("text", "").strip())
+        if n:
+            pesos[_familia_fonte(span.get("font", ""))] += n
+    return pesos.most_common(1)[0][0] if pesos else ""
+
+
+def _oscila(linha) -> Optional[bool]:
+    """Se o tamanho das palavras oscila dentro da linha (assinatura do OCR).
+
+    None quando a linha tem palavras de menos para dizer."""
+    tamanhos = [s.get("size", 0.0) for s in linha.get("spans", [])
+                if len(s.get("text", "").strip()) >= 2]
+    if len(tamanhos) < 3 or min(tamanhos) <= 0:
+        return None
+    return max(tamanhos) / min(tamanhos) > 1.10
+
+
 def _metricas_da_linha(linha):
     """Retorna (tamanho_max, fracao_negrito, fracao_monoespacada) da linha."""
     maior = 0.0
@@ -870,6 +1158,17 @@ class MotorReflow:
         # paragrafos nelas): ver _sondar_escaneado.
         self.escaneado_com_texto = False
         self._amostra_ocr = ""
+        # Livro escaneado que JA traz o texto reconhecido (ABBYY FineReader,
+        # Acrobat, OCRmyPDF): foto da pagina inteira + camada de texto por
+        # baixo. Cada linha e um bloco e o tamanho da letra oscila palavra a
+        # palavra -- as regras do PDF nativo picavam os paragrafos e faziam
+        # titulo de corpo de texto. Ver _analisar.
+        self.camada_ocr = False
+        self.fonte_corpo = ""
+        # Trocas do OCR aprendidas com o proprio livro (ver _mapa_de_correcoes)
+        # e o numero de cada secao segundo o sumario (o OCR come o "1.1").
+        self._correcoes_ocr = None
+        self._numeros_secao = None
         self.recorrentes_corpo = set()
         self.codigo_por_conteudo = False
         self._vocabulario = None
@@ -947,7 +1246,10 @@ class MotorReflow:
         # Quase sem texto e quase tudo imagem: quadrinho, album -- ou um livro
         # de TEXTO escaneado. Este ultimo nao e HQ: com OCR ele vira texto de
         # verdade, e o modo sai do assunto que o reconhecimento revelou.
-        if self.fracao_pag_ilustradas >= 0.6 and self.chars_por_pagina < 700:
+        # Escaneado que ja traz o texto do OCR nao e HQ, por mais que cada
+        # pagina seja uma foto: o texto esta ali e e ele que se le.
+        if (self.fracao_pag_ilustradas >= 0.6 and self.chars_por_pagina < 700
+                and not (self.camada_ocr and self.chars_por_pagina >= 300)):
             if self.escaneado_com_texto:
                 pontos = realce.pontuar(self._amostra_ocr[:4000]) if self._amostra_ocr else {}
                 if self.codigo_por_conteudo or (pontos and max(pontos.values()) >= 8):
@@ -1046,6 +1348,12 @@ class MotorReflow:
         # contados depois que o corpo real do livro for conhecido.
         linhas_info = []
         simbolos_mat = 0
+        # Camada de OCR: pagina = uma foto que cobre tudo + texto, e linhas em
+        # que o tamanho das palavras oscila.
+        paginas_foto_com_texto = 0
+        linhas_medidas = linhas_oscilando = 0
+        pesos_fonte = Counter()
+        tamanhos_por_fonte = Counter()
 
         for i in indices:
             try:
@@ -1066,13 +1374,20 @@ class MotorReflow:
 
             area_pagina += largura_pag * altura
             area_desta = 0.0
+            maior_imagem = 0.0
             for imagem in _imagens_da_pagina(pagina):
                 caixa = imagem["bbox"]
                 area_desta += _area(caixa)
+                maior_imagem = max(maior_imagem, _area(caixa))
                 imagens_nesta.add(_assinatura_imagem(caixa, imagem))
             area_imagem += area_desta
             if area_desta > largura_pag * altura * 0.55:
                 paginas_com_muita_imagem += 1
+            if maior_imagem >= largura_pag * altura * 0.8 and sum(
+                    len(s.get("text", "").strip())
+                    for b in dados.get("blocks", []) if b.get("type") == 0
+                    for l in b.get("lines", []) for s in l.get("spans", [])) >= 80:
+                paginas_foto_com_texto += 1
             blocos_txt = [b for b in dados.get("blocks", []) if b.get("type") == 0]
             if _layout_em_colunas(blocos_txt, largura_pag):
                 paginas_duas_colunas += 1
@@ -1097,12 +1412,20 @@ class MotorReflow:
                         linhas_codigo.append(limpa)
                     if texto_linha.strip() and not na_margem and len(linhas_info) < 6000:
                         tam, negr, _m = _metricas_da_linha(linha)
-                        linhas_info.append((tam or 0, negr, texto_linha.strip()))
+                        linhas_info.append((tam or 0, negr, texto_linha.strip(),
+                                            _tamanho_tipico(linha) or tam or 0))
+                        oscila = _oscila(linha)
+                        if oscila is not None:
+                            linhas_medidas += 1
+                            linhas_oscilando += oscila
                     for span in linha.get("spans", []):
                         conteudo = span.get("text", "")
                         n = len(conteudo.strip())
                         if n:
                             pesos_tamanho[round(span.get("size", 0), 1)] += n
+                            familia = _familia_fonte(span.get("font", ""))
+                            pesos_fonte[familia] += n
+                            tamanhos_por_fonte[(familia, round(span.get("size", 0), 1))] += n
                             if _eh_negrito(span):
                                 pesos_negrito[round(span.get("size", 0), 1)] += n
                             chars_todos += n
@@ -1133,9 +1456,39 @@ class MotorReflow:
             for assinatura in imagens_nesta:
                 contagem_imagem[assinatura] += 1
 
+        # Camada de OCR: a maioria das paginas e uma foto inteira com texto
+        # e (a) o tamanho das palavras oscila dentro da linha ou (b) o arquivo
+        # diz que saiu de um programa de OCR. So a foto nao basta: ha livros
+        # nativos com papel de parede em toda pagina.
+        if paginas_validas >= 2 and paginas_foto_com_texto >= max(2, paginas_validas * 0.6):
+            meta = self.doc.metadata or {}
+            produtor = f"{meta.get('producer', '')} {meta.get('creator', '')}".lower()
+            oscilam = linhas_medidas >= 20 and linhas_oscilando / linhas_medidas >= 0.25
+            self.camada_ocr = oscilam or any(p in produtor for p in _PRODUTORES_OCR)
+        if pesos_fonte:
+            self.fonte_corpo = pesos_fonte.most_common(1)[0][0]
+        if self.camada_ocr:
+            # Uma passada no livro (~0,5 s em 250 paginas) para saber o que e
+            # palavra: e o que separa "dc" (erro) de "de" sem lista externa.
+            try:
+                self._correcoes_ocr = _mapa_de_correcoes(_vocabulario_do_livro(self.doc))
+            except Exception as erro:
+                print(f"[Reflow] Vocabulario do OCR falhou: {erro}")
+
         if pesos_tamanho:
             # O tamanho que cobre mais caracteres e, por definicao, o corpo.
             self.tamanho_corpo = max(pesos_tamanho.items(), key=lambda kv: kv[1])[0]
+            if self.camada_ocr:
+                # No OCR o tamanho de cada palavra e uma estimativa: o corpo e a
+                # MEDIANA da fonte do corpo, nao o valor exato mais frequente.
+                do_corpo = sorted((t, n) for (f, t), n in tamanhos_por_fonte.items()
+                                  if f == self.fonte_corpo)
+                metade, acumulado = sum(n for _t, n in do_corpo) / 2, 0
+                for tamanho, n in do_corpo:
+                    acumulado += n
+                    if acumulado >= metade:
+                        self.tamanho_corpo = tamanho
+                        break
             # Corpo do texto TODO em negrito: o negrito deixa de ser sinal de
             # titulo. Sem isto, qualquer linha curta virava titulo e o texto
             # saia picado.
@@ -1222,27 +1575,31 @@ class MotorReflow:
         # porque titulo e curto por natureza.
         if paginas_validas and linhas_info:
             corpo = self.tamanho_corpo
-            titulos = sum(1 for tam, negr, txt in linhas_info
-                          if len(txt) <= 120 and (tam >= corpo * 1.2
-                                                  or (negr > 0.8 and len(txt) <= 80
-                                                      and not self.corpo_negrito
-                                                      and not txt.endswith(".")
-                                                      and not _RE_AVISO.match(txt))))
+            # No OCR so a mediana da linha vale: o maximo pegava a palavra com
+            # a estimativa mais alta e quase toda linha "virava titulo".
+            titulos = sum(1 for tam, negr, txt, tipico in linhas_info
+                          if len(txt) <= 120
+                          and ((tipico if self.camada_ocr else tam) >= corpo * 1.2
+                               or (negr > 0.8 and len(txt) <= 80
+                                   and not self.corpo_negrito
+                                   and not txt.endswith(".")
+                                   and not _RE_AVISO.match(txt))))
             self.titulos_por_pagina = titulos / paginas_validas
             total_linhas = len(linhas_info)
             self.fracao_linhas_lista = sum(
-                1 for _t, _n, txt in linhas_info if _RE_MARCADOR.match(txt)) / total_linhas
+                1 for _t, _n, txt, _ti in linhas_info if _RE_MARCADOR.match(txt)) / total_linhas
             self.fracao_passos = sum(
-                1 for _t, _n, txt in linhas_info if _RE_PASSO.match(txt)) / total_linhas
+                1 for _t, _n, txt, _ti in linhas_info if _RE_PASSO.match(txt)) / total_linhas
             self.avisos_por_pagina = sum(
-                1 for _t, _n, txt in linhas_info if _RE_AVISO.match(txt)) / paginas_validas
+                1 for _t, _n, txt, _ti in linhas_info if _RE_AVISO.match(txt)) / paginas_validas
         if chars_todos and self.predominante_latino:
             self.fracao_simbolos_mat = simbolos_mat / chars_todos
         if paginas_validas:
             self.fracao_pag_ilustradas = paginas_com_muita_imagem / paginas_validas
             self.fracao_duas_colunas = paginas_duas_colunas / paginas_validas
             self.chars_por_pagina = chars_todos / paginas_validas
-        if self.fracao_pag_ilustradas >= 0.6 and self.chars_por_pagina < 700:
+        if (self.fracao_pag_ilustradas >= 0.6 and self.chars_por_pagina < 700
+                and not self.camada_ocr):
             self._sondar_escaneado()
         self.render_detectado = self._classificar_renderizacao()
 
@@ -1251,6 +1608,7 @@ class MotorReflow:
         if numero in self._cache:
             return self._cache[numero]
         resultado = self._extrair(numero)
+        _ligar_notas(resultado.blocos)
         # Cache curto: paginas vizinhas sao as unicas com chance de reuso.
         if len(self._cache) > 12:
             self._cache.clear()
@@ -1269,7 +1627,7 @@ class MotorReflow:
             # obrigaria a decodificar cada imagem duas vezes.
             dados = _consertar(pagina.get_text("dict", flags=_FLAGS_SEM_IMAGEM, clip=_recorte(pagina)), pagina)
         except Exception as erro:
-            resultado.blocos.append(Bloco("aviso", f"Nao foi possivel ler esta pagina.\n{erro}"))
+            resultado.blocos.append(Bloco("aviso", f"Não foi possível ler esta página.\n{erro}"))
             return resultado
 
         largura = dados.get("width") or pagina.rect.width or 1
@@ -1277,6 +1635,14 @@ class MotorReflow:
 
         blocos_texto = [b for b in dados.get("blocks", [])
                         if b.get("type") == 0 and b.get("lines")]
+        if self.camada_ocr:
+            # Texto escrito de lado no escaneado e o credito da foto
+            # ("iurii/Shutterstock") ou enfeite da margem -- e caia no meio
+            # da leitura, antes da figura.
+            for bloco in blocos_texto:
+                bloco["lines"] = [l for l in bloco["lines"]
+                                  if abs((l.get("dir") or (1.0, 0.0))[0]) >= 0.5]
+            blocos_texto = [b for b in blocos_texto if b["lines"]]
         blocos_imagem = _imagens_da_pagina(pagina)
 
         chars = sum(len(_texto_da_linha(l)) for b in blocos_texto for l in b.get("lines", []))
@@ -1290,6 +1656,15 @@ class MotorReflow:
             # MESMO `_blocos_do_bloco` do texto nativo (paragrafos, titulos,
             # hifenizacao, numero de pagina). Import tardio: o WinRT so e
             # carregado quando aparece a primeira pagina digitalizada.
+            # No livro com camada de OCR, pagina sem texto nenhum e abertura de
+            # capitulo, foto ou ilustracao -- o programa de OCR ja leu o que
+            # havia para ler. Passar de novo pelo OCR so gastava tempo e
+            # cuspia letras soltas do desenho.
+            if self.camada_ocr:
+                imagem = self._renderizar_pagina(pagina)
+                if imagem:
+                    resultado.blocos.append(imagem)
+                return resultado
             if self.ocr_ativo:
                 reconhecidos = []
                 try:
@@ -1354,7 +1729,7 @@ class MotorReflow:
                     return resultado
             resultado.blocos.append(Bloco(
                 "aviso",
-                "Pagina sem texto selecionavel (imagem ou digitalizacao). Exibindo o original."
+                "Página sem texto selecionável (imagem ou digitalização). Exibindo o original."
             ))
             imagem = self._renderizar_pagina(pagina)
             if imagem:
@@ -1401,6 +1776,8 @@ class MotorReflow:
             paragrafos.extend(self._blocos_do_bloco(bloco, altura))
 
         _marcar_legendas(paragrafos)
+        if self.camada_ocr:
+            _unificar_citacoes(paragrafos)
         paragrafos = _limpar_numeracao_de_codigo(paragrafos)
         if self.corpo_negrito or self.codigo_por_conteudo:
             paragrafos = self._estrutura_por_conteudo(paragrafos)
@@ -1666,6 +2043,8 @@ class MotorReflow:
         if not linhas_a or not linhas_b:
             return False
         ultima, primeira = linhas_a[-1], linhas_b[0]
+        if self.camada_ocr:
+            return self._continua_ocr(linhas_a, ultima, primeira)
         ta, _na, ma = _metricas_da_linha(ultima)
         tb, _nb, mb = _metricas_da_linha(primeira)
         # Codigo fica de fora: ali a quebra de linha e conteudo. Excecao: uma
@@ -1727,12 +2106,48 @@ class MotorReflow:
             return False
         return True
 
+    def _faixa_ocr(self, caixa):
+        """(topo, base) efetivos de uma linha da camada de OCR.
+
+        O OCR as vezes estica a caixa de uma linha ao triplo da altura,
+        invadindo a vizinha de cima: o vao entre elas ficava "negativo" e a
+        linha era tratada como de outro trecho. O centro e confiavel; a altura
+        e limitada ao plausivel para o corpo do livro."""
+        centro = (caixa[1] + caixa[3]) / 2
+        meia = min(caixa[3] - caixa[1], self.tamanho_corpo * 1.5) / 2
+        return centro - meia, centro + meia
+
+    def _continua_ocr(self, linhas_a, ultima, primeira) -> bool:
+        """Mesma coluna e logo abaixo: na camada de OCR cada LINHA e um bloco.
+
+        Aqui so se junta pela geometria, de proposito largo; quem separa os
+        paragrafos (recuo, troca de fonte, salto vertical, fim de frase) e o
+        `_blocos_do_bloco`, que enxerga as linhas todas de uma vez. Tamanho de
+        letra nao entra: no OCR ele oscila 30% dentro da mesma linha.
+        """
+        ya0, ya1 = self._faixa_ocr(ultima["bbox"])
+        yb0, _yb1 = self._faixa_ocr(primeira["bbox"])
+        altura = max(1.0, ya1 - ya0)
+        vao = yb0 - ya1
+        if not (-altura * 0.5 <= vao <= altura * 1.3):
+            return False
+        xa0 = min(l["bbox"][0] for l in linhas_a)
+        xa1 = max(l["bbox"][2] for l in linhas_a)
+        xb0, xb1 = primeira["bbox"][0], primeira["bbox"][2]
+        comum = min(xa1, xb1) - max(xa0, xb0)
+        return comum >= min(xa1 - xa0, xb1 - xb0) * 0.5
+
     def _ordenar_leitura(self, itens, largura_pagina, duas_colunas):
         """Ordena pares (caixa, carga) na ordem em que se le a pagina."""
         meio = largura_pagina / 2
 
         def chave(par):
             caixa = par[0]
+            # No OCR a caixa da linha as vezes sai com o triplo da altura e
+            # comeca ACIMA da linha anterior: pelo topo, as duas trocavam de
+            # lugar. O centro da linha erra muito menos.
+            if self.camada_ocr and par[1][0] == "texto":
+                caixa = (caixa[0], (caixa[1] + caixa[3]) / 2, caixa[2], caixa[3])
             if not duas_colunas:
                 return (0, round(caixa[1], 1), caixa[0])
             centro = (caixa[0] + caixa[2]) / 2
@@ -1751,15 +2166,34 @@ class MotorReflow:
         brutas = [l for l in bloco.get("lines", [])
                   if l.get("bbox") and _texto_da_linha(l).strip()]
         largura_bruta = max(1.0, bloco["bbox"][2] - bloco["bbox"][0])
-        for linha in _juntar_linhas_visuais(brutas, largura_bruta):
+        if self.camada_ocr:
+            # Pedacos da mesma linha visual (OCR que posiciona palavra por
+            # palavra) sao juntados -- mas medindo pela faixa EFETIVA: pela
+            # caixa crua, a linha de caixa inchada engolia a vizinha de cima.
+            normalizadas = []
+            for linha in brutas:
+                topo, base = self._faixa_ocr(linha["bbox"])
+                normalizadas.append(dict(linha, bbox=(linha["bbox"][0], topo,
+                                                      linha["bbox"][2], base)))
+            visuais = sorted(_juntar_linhas_visuais(normalizadas, largura_bruta),
+                             key=lambda l: (l["bbox"][1] + l["bbox"][3]) / 2)
+        else:
+            visuais = _juntar_linhas_visuais(brutas, largura_bruta)
+        for linha in visuais:
             texto = _texto_da_linha(linha)
             if not texto.strip():
                 continue
             tamanho, negrito, mono = _metricas_da_linha(linha)
             bbox = linha.get("bbox", bloco["bbox"])
+            if self.camada_ocr:
+                tamanho = _tamanho_tipico(linha) or tamanho
+                topo, base = self._faixa_ocr(bbox)
+                bbox = (bbox[0], topo, bbox[2], base)
             linhas.append({
                 "spans_mono": _spans_mono(linha),
+                "chamadas": _chamadas_de_nota(linha, tamanho),
                 "texto": texto,
+                "fonte": _familia_da_linha(linha),
                 "tamanho": tamanho or self.tamanho_corpo,
                 "negrito": negrito,
                 "mono": mono,
@@ -1835,6 +2269,12 @@ class MotorReflow:
 
         grupos = []
         atual = [linhas[0]]
+        # Camada de OCR: a caixa de cada linha tem a altura que o OCR estimou
+        # (13 a 20 pt no mesmo paragrafo), entao o vao entre caixas nao diz
+        # nada. O PASSO entre o topo de uma linha e o da seguinte e estavel.
+        passos = [b["y0"] - a["y0"] for a, b in zip(linhas, linhas[1:])
+                  if b["y0"] - a["y0"] > 0]
+        passo_mediano = statistics.median(passos) if passos else altura_media * 1.3
 
         for anterior, linha in zip(linhas, linhas[1:]):
             quebra = False
@@ -1842,7 +2282,25 @@ class MotorReflow:
             # 1. Salto vertical maior que o entrelinhas normal -- salvo frase
             #    claramente interrompida (sem pontuacao no fim, minuscula no
             #    comeco): ali o salto e defeito do conversor, nao paragrafo.
-            if (linha["y0"] - anterior["y1"] > altura_media * 0.75
+            if self.camada_ocr:
+                if (linha["y0"] - anterior["y0"] > passo_mediano * 1.4
+                        and not (_frase_interrompida(anterior["texto"], linha["texto"])
+                                 and linha["fonte"] == anterior["fonte"])):
+                    quebra = True
+                # 1b. Troca de fonte: o ABBYY escolhe uma por trecho (corpo
+                #     serifado, citacao sem serifa, titulo). E o sinal mais
+                #     firme de que a citacao comecou ou acabou. Mas o OCR
+                #     tambem erra a fonte de UMA linha ("...surgiu na decada"
+                #     em Arial, "dc 1960 e esta..." em Times): frase que
+                #     claramente continua, no mesmo tamanho, nao se parte.
+                if (linha["fonte"] != anterior["fonte"]
+                        and len(linha["texto"].strip()) >= 12
+                        and len(anterior["texto"].strip()) >= 12
+                        and not (_frase_interrompida(anterior["texto"], linha["texto"])
+                                 and abs(linha["tamanho"] - anterior["tamanho"])
+                                 <= anterior["tamanho"] * 0.15)):
+                    quebra = True
+            elif (linha["y0"] - anterior["y1"] > altura_media * 0.75
                     and not _frase_interrompida(anterior["texto"], linha["texto"])):
                 quebra = True
             # A linha anterior chegou a margem direita sem fechar a frase: esta
@@ -1855,7 +2313,8 @@ class MotorReflow:
             # 2. Mudanca real de corpo tipografico (titulo comecando).
             #    No escaneado o tamanho e ESTIMADO pelo OCR e oscila de linha
             #    para linha: ali so salto grande (titulo de verdade) quebra.
-            limite_tamanho = 0.45 if self.escaneado_com_texto else 0.12
+            limite_tamanho = (0.45 if self.escaneado_com_texto
+                              else 0.22 if self.camada_ocr else 0.12)
             if (not continua_frase and abs(linha["tamanho"] - anterior["tamanho"])
                     > max(0.8, anterior["tamanho"] * limite_tamanho)):
                 quebra = True
@@ -1867,7 +2326,12 @@ class MotorReflow:
             #    item alinham com o texto depois do marcador, mais a direita.
             item_de_lista = (_RE_MARCADOR.match(atual[0]["texto"])
                              and linha["x0"] > atual[0]["x0"] + 2)
-            if (not item_de_lista and len(atual) > 0
+            # No OCR, linha recuada que CONTINUA a frase e o recuo pendente
+            # de titulo ou legenda de duas linhas ("1.4 Design ... nao" |
+            # "e relatorio de problemas"), nao paragrafo novo.
+            pendente = (self.camada_ocr
+                        and _frase_interrompida(anterior["texto"], linha["texto"]))
+            if (not item_de_lista and not pendente and len(atual) > 0
                     and linha["x0"] - x0_bloco > largura_bloco * 0.045
                     and linha["x0"] - anterior["x0"] > largura_bloco * 0.02):
                 quebra = True
@@ -1878,6 +2342,15 @@ class MotorReflow:
             # 6. Nova linha comeca com marcador de lista.
             if _RE_MARCADOR.match(linha["texto"]):
                 quebra = True
+            # 7. Sumario: a entrada termina no numero da pagina e a seguinte
+            #    comeca com o numero da secao ("1.1 O design... 15" | "1.2
+            #    Design... 21"). Sem isto o sumario virava um paragrafo so.
+            #    So no OCR: no PDF do Calibre o sumario vem com as linhas
+            #    partidas em outro ponto ("... 29 2.11") e a regra piorava.
+            if (self.camada_ocr and _RE_FIM_PAGINA_SUMARIO.search(anterior["texto"])
+                    and _RE_FIM_PAGINA_SUMARIO.search(linha["texto"])
+                    and _RE_INICIO_SECAO.match(linha["texto"])):
+                quebra = True
 
             if quebra:
                 grupos.append(atual)
@@ -1887,6 +2360,7 @@ class MotorReflow:
 
         grupos.append(atual)
 
+        self._altura_pagina = altura_pagina
         saida = []
         for grupo in grupos:
             item = self._montar_bloco(grupo, x0_bloco, largura_bloco)
@@ -1895,6 +2369,18 @@ class MotorReflow:
         return saida
 
     def _montar_bloco(self, linhas, x0_bloco, largura_bloco) -> Optional[Bloco]:
+        bloco = self._montar_bloco_base(linhas, x0_bloco, largura_bloco)
+        # Chamadas de nota: acha cada uma no texto final do paragrafo. Quem
+        # decide se vira link (se a nota existe na pagina) e `_ligar_notas`.
+        if (bloco is not None and bloco.texto
+                and bloco.tipo in ("paragrafo", "citacao", "lista")
+                and self.render_detectado != "matematica"):
+            chamadas = [c for linha in linhas for c in linha.get("chamadas", ())]
+            if chamadas:
+                bloco.notas = _localizar_chamadas(bloco.texto, chamadas)
+        return bloco
+
+    def _montar_bloco_base(self, linhas, x0_bloco, largura_bloco) -> Optional[Bloco]:
         # Juncao com desfazimento de hifenizacao de fim de linha.
         partes = []
         hifen_final = False
@@ -1924,6 +2410,11 @@ class MotorReflow:
                 if proxima[:1].islower():
                     partes.append(texto[:-1])     # cola sem hifen nem espaco
                     continue
+                # Composto partido no hifen: o portugues repete o hifen na
+                # linha seguinte ("empregando-" | "-se"). Fica um so.
+                if proxima.startswith("-") and proxima[1:2].isalpha():
+                    partes.append(texto[:-1])
+                    continue
             partes.append(texto + " ")
 
         texto = _limpar("".join(partes))
@@ -1932,6 +2423,8 @@ class MotorReflow:
         texto = self.limpar_quebradas(texto)
         if not texto:
             return None
+        if self.camada_ocr and self._correcoes_ocr is not None:
+            texto = _corrigir_texto_ocr(texto, *self._correcoes_ocr)
 
         # Onde cada trecho monoespacado foi parar depois do reflow. Procurar o
         # texto do span (em vez de rastrear indices durante a juncao) sobrevive
@@ -1956,6 +2449,9 @@ class MotorReflow:
         # ---- classificacao
         if _RE_MARCADOR.match(texto):
             return Bloco("lista", texto, mono=faixas_mono, hifen_final=hifen_final)
+
+        if self.camada_ocr:
+            return self._classificar_ocr(linhas, texto, faixas_mono, hifen_final)
 
         # Escaneado: o tamanho vem estimado do OCR. Titulo so com letra bem
         # maior, linha unica e curta -- senao "ou axis=1 faz a soma" virava
@@ -1986,6 +2482,91 @@ class MotorReflow:
 
         return Bloco("paragrafo", texto, mono=faixas_mono, hifen_final=hifen_final)
 
+    def _numerar_pelo_sumario(self, titulo):
+        """Devolve ao titulo o numero da secao segundo o sumario do livro.
+
+        O numero da secao e impresso miudo e o OCR o come ("O design
+        centrado no usuario", sem o 1.1) ou o entorta ("34 Metas"). O sumario
+        impresso diz qual e: o titulo sem numero e procurado la."""
+        if self._numeros_secao is None:
+            try:
+                from services import sumario
+                self._numeros_secao = sumario.numeros_de_secao(self.doc)
+            except Exception as erro:
+                print(f"[Reflow] Sumario para numerar titulos falhou: {erro}")
+                self._numeros_secao = {}
+        if not self._numeros_secao:
+            return titulo
+        from services.sumario import normalizar
+        achado = re.match(r"^([\d.iIl|]+)\s+(.+)$", titulo)
+        if achado and re.fullmatch(r"\d{1,2}(?:\.\d{1,2})+\.?", achado.group(1)):
+            return titulo             # numero ja bem formado: o OCR acertou
+        resto = (achado.group(2) if achado and any(c.isdigit() for c in achado.group(1))
+                 else titulo)
+        numero = self._numeros_secao.get(normalizar(resto))
+        return f"{numero} {resto}" if numero else titulo
+
+    def _classificar_ocr(self, linhas, texto, faixas_mono, hifen_final) -> Optional[Bloco]:
+        """Classe do paragrafo vindo da camada de OCR (ABBYY & cia).
+
+        O tamanho de cada linha ja e a mediana das palavras (ver
+        `_tamanho_tipico`), e aqui ainda se toma a mediana das linhas: uma
+        estimativa alta isolada nao faz titulo. A FONTE completa o quadro --
+        o OCR troca de familia junto com o trecho (titulo em Calibri, corpo em
+        Times, citacao em Arial menor).
+        """
+        # Simbolo solto ("•", "»") e o OCR lendo um enfeite da pagina.
+        if sum(c.isalnum() for c in texto) < 2:
+            return None
+        corpo = self.tamanho_corpo
+        tamanho = statistics.median(l["tamanho"] for l in linhas)
+        pesos = Counter()
+        for linha in linhas:
+            pesos[linha.get("fonte", "")] += len(linha["texto"])
+        fonte = pesos.most_common(1)[0][0] if pesos else ""
+        outra_fonte = bool(self.fonte_corpo) and fonte != self.fonte_corpo
+
+        curto = len(linhas) <= 3 and len(texto) <= 120
+        if curto and not texto.rstrip().endswith((".", ",", ";")):
+            nivel = 0
+            if tamanho >= corpo * 1.8:
+                nivel = 1
+            elif tamanho >= corpo * 1.15:
+                nivel = 2
+            elif (outra_fonte and len(linhas) <= 2
+                  and (tamanho >= corpo * 0.95 or _RE_TITULO_NUMERADO.match(texto))):
+                nivel = 2 if _RE_TITULO_NUMERADO.match(texto) else 3
+            if nivel:
+                # O numero miudo da secao ("1.1") costuma sair do OCR como
+                # lixo minusculo ("ti O design centrado..."): sai do titulo.
+                limpo = re.sub(r"^[a-zà-ÿ]{1,3}\s+(?=[A-ZÀ-Ý\d])", "", texto)
+                # Marcador/aspas soltos no comeco ("« Analise da tarefa").
+                limpo = re.sub(r"^[^\w\"'(]+\s*", "", limpo)
+                # O ponto do numero da secao some no OCR ("34 Metas" = 3.4)
+                # ou o 1 vira letra ("3.i Restricoes" = 3.1).
+                limpo = re.sub(r"^(\d)\.[iIl|]\s", r"\1.1 ", limpo)
+                limpo = re.sub(r"^(\d)(\d)\s+(?=[A-ZÀ-Ý][a-zà-ÿ])", r"\1.\2 ", limpo)
+                limpo = self._numerar_pelo_sumario(limpo)
+                return Bloco("titulo", limpo or texto, nivel=nivel)
+            letras = [c for c in texto if c.isalpha()]
+            if (len(letras) >= 6 and len(texto) < 80
+                    and sum(c.isupper() for c in letras) / len(letras) > 0.85):
+                return Bloco("titulo", texto, nivel=3)
+
+        if tamanho <= corpo * 0.85:
+            # Legenda fica como nota curta: `_marcar_legendas` a promove se
+            # estiver colada a uma figura.
+            if _RE_LEGENDA.match(texto) and len(texto) <= 300:
+                return Bloco("nota", texto)
+            no_pe = linhas[0]["y0"] > getattr(self, "_altura_pagina", 1e9) * 0.75
+            # Trecho menor e longo no meio da pagina: citacao recuada (ABNT).
+            # No pe da pagina, ou curto: nota.
+            if not no_pe and (len(linhas) >= 2 or len(texto) > 100):
+                return Bloco("citacao", texto, mono=faixas_mono, hifen_final=hifen_final)
+            return Bloco("nota", texto)
+
+        return Bloco("paragrafo", texto, mono=faixas_mono, hifen_final=hifen_final)
+
     # ------------------------------------------------------------------ figuras
     def _figuras_da_pagina(self, pagina, blocos_imagem, blocos_texto,
                            largura_pag, altura_pag) -> List[dict]:
@@ -1999,6 +2580,112 @@ class MotorReflow:
         ocupadas = [f["bbox"] for f in figuras]
         figuras.extend(self._figuras_vetoriais(pagina, blocos_texto, ocupadas,
                                                largura_pag, altura_pag))
+        if self.camada_ocr:
+            # O OCR le tambem as letras DENTRO da ilustracao (o folder da
+            # foto, a tela do celular) e as cuspia no meio do texto como
+            # titulos sem sentido ("ROLL UP", "VEFITUT15 ET..."). A figura
+            # ja mostra essas letras: o texto de dentro dela sai do fluxo.
+            for figura in figuras:
+                if not figura["consumidos"]:
+                    dentro, chars, _mono = self._texto_na_area(blocos_texto, figura["bbox"])
+                    if chars <= _MAX_CHARS_FIGURA * 2:
+                        figura["consumidos"] = dentro
+            ocupadas = [f["bbox"] for f in figuras]
+            figuras.extend(self._figuras_da_foto(pagina, blocos_texto, ocupadas,
+                                                 largura_pag, altura_pag))
+        return figuras
+
+    def _figuras_da_foto(self, pagina, blocos_texto, ocupadas,
+                         largura_pag, altura_pag) -> List[dict]:
+        """Ilustracoes que so existem DENTRO da foto da pagina escaneada.
+
+        Na camada de OCR a pagina e uma foto so; o texto refluido vem da
+        camada, e a foto nao aparece. O ABBYY costuma recortar as ilustracoes
+        em imagens proprias, mas Acrobat e OCRmyPDF as deixam na foto -- e elas
+        sumiam da leitura. Aqui a pagina e desenhada pequena, em cinza, as
+        linhas de texto sao apagadas, e o que sobra de tinta em faixa alta o
+        bastante e figura. Sem numpy: `translate` + `count` rodam em C.
+        """
+        caixas_texto = [l["bbox"] for b in blocos_texto for l in b.get("lines", [])
+                        if _texto_da_linha(l).strip()]
+        if not caixas_texto:
+            return []
+        try:
+            escala = 0.5
+            pix = pagina.get_pixmap(matrix=fitz.Matrix(escala, escala),
+                                    colorspace=fitz.csGRAY, alpha=False)
+        except Exception:
+            return []
+        largura_px, altura_px, passo = pix.width, pix.height, pix.stride
+        dados = bytearray(pix.samples)
+
+        def apagar(caixa, folga):
+            x0 = max(0, int((caixa[0] - folga) * escala))
+            x1 = min(largura_px, int((caixa[2] + folga) * escala) + 1)
+            y0 = max(0, int((caixa[1] - folga) * escala))
+            y1 = min(altura_px, int((caixa[3] + folga) * escala) + 1)
+            if x1 <= x0:
+                return
+            branco = b"\xff" * (x1 - x0)
+            for y in range(y0, y1):
+                dados[y * passo + x0:y * passo + x1] = branco
+
+        for caixa in caixas_texto:
+            apagar(caixa, 2.0)
+        for caixa in ocupadas:
+            apagar(caixa, 4.0)
+
+        # So a mancha do texto conta: fora dela ficam a sombra da lombada, a
+        # borda escura do scanner e o numero de pagina.
+        cx0 = max(0, int((min(c[0] for c in caixas_texto) - 30) * escala))
+        cx1 = min(largura_px, int((max(c[2] for c in caixas_texto) + 30) * escala))
+        if cx1 - cx0 < 20:
+            return []
+        minimo_px = max(3, int((cx1 - cx0) * 0.02))
+        tinta = bytes(1 if v < 190 else 0 for v in range(256))
+        faixas = []
+        for y in range(int(altura_pag * 0.06 * escala), int(altura_pag * 0.95 * escala)):
+            if y >= altura_px:
+                break
+            linha = dados[y * passo + cx0:y * passo + cx1].translate(tinta)
+            if linha.count(1) >= minimo_px:
+                faixas.append((y, cx0 + linha.find(1), cx0 + linha.rfind(1)))
+
+        # Linhas de tinta vizinhas (ate ~8 pt de branco) formam uma regiao.
+        regioes, atual = [], None
+        for y, x0, x1 in faixas:
+            if atual is not None and y - atual[3] <= 8 * escala:
+                atual = [min(atual[0], x0), atual[1], max(atual[2], x1), y]
+            else:
+                if atual is not None:
+                    regioes.append(atual)
+                atual = [x0, y, x1, y]
+        if atual is not None:
+            regioes.append(atual)
+
+        figuras = []
+        for x0, y0, x1, y1 in regioes:
+            caixa = (x0 / escala, y0 / escala, (x1 + 1) / escala, (y1 + 1) / escala)
+            largura_pt, altura_pt = caixa[2] - caixa[0], caixa[3] - caixa[1]
+            # Faixa estreita e alta na margem e enfeite de abertura de
+            # capitulo (ou o credito da foto, escrito de lado).
+            if largura_pt < 80 or altura_pt < 40 or altura_pt > largura_pt * 5:
+                continue
+            # Moldura em volta de uma imagem que ja vai entrar inteira: viraria
+            # a mesma figura duas vezes.
+            if any(_area_comum(caixa, o) > 0 for o in ocupadas):
+                continue
+            # Sobra das letras (acento, perna do "g" fora da caixa do OCR) se
+            # junta numa faixa alta e rala ATRAS de um paragrafo inteiro. Figura
+            # de verdade tem pouco texto dentro -- no maximo os rotulos.
+            area = _area(caixa)
+            area_texto = sum(_area_comum(c, caixa) for c in caixas_texto)
+            if area_texto > area * 0.35:
+                continue
+            dentro, chars, _mono = self._texto_na_area(blocos_texto, caixa)
+            if chars > _MAX_CHARS_FIGURA:
+                continue
+            figuras.append({"bbox": caixa, "consumidos": dentro})
         return figuras
 
     def _figuras_embutidas(self, blocos_imagem, largura_pag, altura_pag) -> List[dict]:

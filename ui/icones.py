@@ -93,7 +93,7 @@ class _Atalho:
 
     def __getattr__(self, chave):
         if chave not in _MAPA:
-            raise AttributeError(f"icone '{chave}' nao existe")
+            raise AttributeError(f"ícone '{chave}' não existe")
         return icone(chave)
 
 

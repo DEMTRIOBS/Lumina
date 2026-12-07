@@ -36,7 +36,7 @@ def _curto(modelo):
 
 # Rotulo da acao na interface -> metodo do provedor.
 ACOES = {
-    "Resumo da pagina": "summarize",
+    "Resumo da página": "summarize",
     "Palavras-chave": "keywords",
     "Gerar flashcards": "flashcards",
     "Explicar de forma simples": "explain",
@@ -45,6 +45,18 @@ ACOES = {
     # que a pergunta nao pertence ao livro aberto.
     "Pergunta geral": "general_question",
 }
+
+
+def _sem_acento(texto):
+    import unicodedata
+    decomposto = unicodedata.normalize("NFKD", texto or "")
+    return "".join(c for c in decomposto if not unicodedata.combining(c)).lower()
+
+
+_ACOES_SEM_ACENTO = {_sem_acento(rotulo): metodo for rotulo, metodo in ACOES.items()}
+
+# Marca na fila: "a IA local entra aqui, mas so e procurada se a vez chegar".
+_LOCAL_ADIADO = object()
 
 
 class AIManager:
@@ -100,7 +112,14 @@ class AIManager:
             return None
 
     # ------------------------------------------------------------------ fila
-    def _montar_fila(self):
+    def _montar_fila(self, adiar_local=False):
+        """Lista de (nome, provedor) na ordem de tentativa.
+
+        Com `adiar_local`, a IA local que NAO e a primeira da fila entra como
+        `_LOCAL_ADIADO`: descobri-la pode subir o motor (segundos, ou dezenas
+        de segundos) e isso nao pode acontecer antes de a nuvem escolhida
+        sequer ser tentada. Quem percorre a fila resolve ao chegar nela.
+        """
         fila = []
         preferido = self.config.obter_provedor()
 
@@ -122,15 +141,19 @@ class AIManager:
         disponiveis.sort(key=lambda item: item[0] != preferido)
         fila.extend(disponiveis)
 
-        local = self._provedor_local()
-        if local is not None:
-            # A IA local vai para a frente quando foi escolhida, e tambem
-            # quando nao ha chave nenhuma -- ali ela E o assistente, e ficar
-            # atras de provedores que nem existem so atrasaria a resposta.
-            if preferido in ("Local", "Ollama", "Offline") or not disponiveis:
-                fila.insert(0, local)
-            else:
-                fila.append(local)
+        # A IA local vai para a frente quando foi escolhida, e tambem
+        # quando nao ha chave nenhuma -- ali ela E o assistente, e ficar
+        # atras de provedores que nem existem so atrasaria a resposta.
+        na_frente = preferido in ("Local", "Ollama", "Offline") or not disponiveis
+        if adiar_local and not na_frente:
+            fila.append(("IA local", _LOCAL_ADIADO))
+        else:
+            local = self._provedor_local()
+            if local is not None:
+                if na_frente:
+                    fila.insert(0, local)
+                else:
+                    fila.append(local)
 
         fila.append(("Modo offline", self.offline))
         return fila
@@ -183,18 +206,24 @@ class AIManager:
 
     # --------------------------------------------------------------- execucao
     def executar_acao(self, acao, texto, pergunta=None):
-        metodo = ACOES.get(acao)
+        # Sem acento: o rotulo vem da interface ("Resumo da página").
+        metodo = ACOES.get(acao) or _ACOES_SEM_ACENTO.get(_sem_acento(acao))
         if metodo is None:
-            return f"Acao desconhecida: {acao}"
+            return f"Ação desconhecida: {acao}"
         if metodo in ("ask_question", "general_question") and not (pergunta or "").strip():
             return "Digite sua pergunta no campo acima."
 
         erros = []
-        for nome, provedor in self._montar_fila():
+        for nome, provedor in self._montar_fila(adiar_local=True):
+            if provedor is _LOCAL_ADIADO:
+                resolvido = self._provedor_local()
+                if resolvido is None:
+                    continue
+                nome, provedor = resolvido
             # Ollama so entra na fila real se estiver mesmo no ar: sem isso a
             # espera pelo timeout travava o assistente por dezenas de segundos.
             if isinstance(provedor, OllamaProvider) and not provedor.disponivel():
-                erros.append(f"{nome}: servidor nao respondeu")
+                erros.append(f"{nome}: servidor não respondeu")
                 continue
             try:
                 if metodo == "ask_question":
@@ -223,7 +252,7 @@ class AIManager:
     def _formatar(acao, bruto):
         if acao == "Palavras-chave":
             itens = bruto if isinstance(bruto, list) else [str(bruto)]
-            return "Conceitos centrais desta pagina:\n\n" + "\n".join(f"• {i}" for i in itens)
+            return "Conceitos centrais desta página:\n\n" + "\n".join(f"• {i}" for i in itens)
         if acao == "Gerar flashcards":
             cards = bruto if isinstance(bruto, list) else [str(bruto)]
             return "\n\n".join(f"[{i}]  {c}" for i, c in enumerate(cards, 1))
@@ -233,11 +262,12 @@ class AIManager:
     def _resumir_erro(erro):
         texto = str(erro)
         if "401" in texto or "403" in texto:
-            return "chave de API invalida ou sem permissao"
+            return "chave de API inválida ou sem permissão"
         if "429" in texto:
             return "limite de uso atingido"
         if "timeout" in texto.lower() or "timed out" in texto.lower():
             return "tempo esgotado"
         if "ConnectionError" in type(erro).__name__ or "Connection" in texto:
-            return "sem conexao"
-        return texto[:90]
+            return "sem conexão"
+        from core.erros import mensagem_amigavel
+        return mensagem_amigavel(erro, limite=90)

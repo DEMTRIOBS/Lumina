@@ -141,7 +141,7 @@ class TestConsulta(BaseDicionario):
             "processo computacional bem definido"])
         self.assertEqual(r.traducao, "algorithm")
         self.assertEqual((r.idioma_origem, r.idioma_destino), ("pt", "en"))
-        self.assertEqual(r.fonte, "Wikcionario + MyMemory")
+        self.assertEqual(r.fonte, "Wikcionário + MyMemory")
 
     def test_remissao_seguida(self):
         self.usar(Servidor(pt={"efêmero": WIKI_EFEMERO, "efémero": WIKI_EFEMERO_PT}))
@@ -176,7 +176,7 @@ class TestConsulta(BaseDicionario):
         r = dicionario.consultar("xqzzvw")
         self.assertEqual(r.definicoes, [])
         self.assertIsNone(r.traducao)          # eco do termo nao e traducao
-        self.assertEqual(r.erro, "Nenhuma definicao ou traducao encontrada.")
+        self.assertEqual(r.erro, "Nenhuma definição ou tradução encontrada.")
 
     def test_cota_esgotada(self):
         self.usar(Servidor(en={"closure": EN_CLOSURE}, traducoes={"closure": _mymemory(
@@ -184,7 +184,7 @@ class TestConsulta(BaseDicionario):
         r = dicionario.consultar("closure")
         self.assertEqual(len(r.definicoes), 3)
         self.assertIsNone(r.traducao)
-        self.assertIn("limite diario", r.erro)
+        self.assertIn("limite diário", r.erro)
 
     def test_html_escapado(self):
         self.usar(Servidor(traducoes={"it's done now": _mymemory("est&#225; feito &amp; pronto")}))

@@ -40,5 +40,5 @@ class AIProvider(ABC):
         so sabe recortar o texto que recebe) precisa dizer isso em vez de
         inventar.
         """
-        return ("Este provedor so responde a partir de um texto; nao tem "
-                "conhecimento proprio para esta pergunta.")
+        return ("Este provedor só responde a partir de um texto; não tem "
+                "conhecimento próprio para esta pergunta.")

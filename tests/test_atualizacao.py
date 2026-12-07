@@ -52,9 +52,10 @@ def abrir_com(dados, registro=None):
     return abrir
 
 
+_URL = at.PREFIXO_DOWNLOAD + "v2.3/"
 ASSETS = [
-    {"name": "Lumina.exe", "browser_download_url": "https://x/Lumina.exe", "size": 10},
-    {"name": "LuminaSetup-2.3.exe", "browser_download_url": "https://x/LuminaSetup-2.3.exe",
+    {"name": "Lumina.exe", "browser_download_url": _URL + "Lumina.exe", "size": 10},
+    {"name": "LuminaSetup-2.3.exe", "browser_download_url": _URL + "LuminaSetup-2.3.exe",
      "size": 20},
 ]
 
@@ -130,6 +131,10 @@ class TestModoEAsset(unittest.TestCase):
         self.assertEqual(at.escolher_asset(ASSETS[:1], "instalado")["name"], "Lumina.exe")
         self.assertIsNone(at.escolher_asset([], "portatil"))
         self.assertIsNone(at.escolher_asset([{"name": "Lumina.exe"}], "portatil"))
+        # O instalador roda em silencio: arquivo de fora das Releases do
+        # repositorio nunca e escolhido.
+        estranho = [{"name": "Lumina.exe", "browser_download_url": "https://x/Lumina.exe"}]
+        self.assertIsNone(at.escolher_asset(estranho, "portatil"))
 
 
 class TestConsulta(unittest.TestCase):
@@ -187,6 +192,30 @@ class TestDownload(unittest.TestCase):
                   "digest": "sha256:" + "0" * 64}
         with self.assertRaises(IOError):
             at.baixar(errado, pasta=pasta, abrir=abrir_com(b"abc"))
+        # Sem o sha256 publicado nao ha como conferir: recusa.
+        sem_digest = {"name": "Lumina.exe", "browser_download_url": "https://x", "size": 3}
+        with self.assertRaises(IOError):
+            at.baixar(sem_digest, pasta=pasta, abrir=abrir_com(b"abc"))
+        self.assertEqual(os.listdir(pasta), [])
+
+    def test_queda_no_meio_apaga_o_parcial(self):
+        pasta = tempfile.mkdtemp()
+
+        class Cai(io.BytesIO):
+            headers = {}
+
+            def read(self, *_):
+                raise OSError("conexao caiu")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        asset = {"name": "Lumina.exe", "browser_download_url": "https://x", "size": 3}
+        with self.assertRaises(OSError):
+            at.baixar(asset, pasta=pasta, abrir=lambda *a, **k: Cai())
         self.assertEqual(os.listdir(pasta), [])
 
 

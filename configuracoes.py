@@ -9,7 +9,7 @@ import os
 from core.paths import migrar_dados_locais, user_path
 
 APP_NOME = "Lumina"
-APP_VERSAO = "2.4"
+APP_VERSAO = "2.5"
 
 # ---------------------------------------------------------------- ARMAZENAMENTO
 migrar_dados_locais(
@@ -53,6 +53,7 @@ TEMAS = {
         "busca": "#0E6E8C",
         "busca_texto": "#E9FBFF",
         "perigo": "#EF4444",
+        "perigo_hover": "#C53030",
         "sucesso": "#22C55E",
         "cod_comentario": "#6B7C93",
         "cod_texto": "#A3D9A5",
@@ -79,6 +80,7 @@ TEMAS = {
         "busca": "#A5F3FC",
         "busca_texto": "#0C3B44",
         "perigo": "#DC2626",
+        "perigo_hover": "#B91C1C",
         "sucesso": "#16A34A",
         "cod_comentario": "#7A8290",
         "cod_texto": "#0A7D3F",
@@ -93,7 +95,8 @@ TEMAS = {
         "superficie_alt": "#DED2B8",
         "borda": "#CDBE9E",
         "texto": "#42382A",
-        "texto_suave": "#7A6C56",
+        # 5,1:1 sobre o fundo (antes 3,8: abaixo do minimo de 4,5 da WCAG).
+        "texto_suave": "#65584A",
         "destaque": "#9A6B3F",
         "destaque_hover": "#805634",
         "texto_destaque": "#FFF8EC",
@@ -105,6 +108,7 @@ TEMAS = {
         "busca": "#B5D8C4",
         "busca_texto": "#1F3A2C",
         "perigo": "#B4432E",
+        "perigo_hover": "#923624",
         "sucesso": "#4F7A3C",
         "cod_comentario": "#9A8C72",
         "cod_texto": "#4F7A3C",
@@ -120,7 +124,8 @@ TEMAS = {
         "superficie_alt": "#161616",
         "borda": "#232323",
         "texto": "#C9C9C9",
-        "texto_suave": "#6E6E6E",
+        # 5,9:1 sobre a superficie (antes 3,6).
+        "texto_suave": "#8C8C8C",
         "destaque": "#B45309",
         "destaque_hover": "#92400E",
         "texto_destaque": "#FFF5E6",
@@ -131,7 +136,10 @@ TEMAS = {
         "grifo_texto": "#E8D8B0",
         "busca": "#0B4F5E",
         "busca_texto": "#CFF6FB",
-        "perigo": "#B91C1C",
+        # Vermelho mais vivo: o anterior (#B91C1C) dava 3,1:1 como texto
+        # sobre o preto ("Arquivo ausente" quase sumia).
+        "perigo": "#EF4444",
+        "perigo_hover": "#B91C1C",
         "sucesso": "#15803D",
         "cod_comentario": "#5A5A5A",
         "cod_texto": "#7FA07F",
@@ -158,6 +166,7 @@ TEMAS = {
         "busca": "#00E5FF",
         "busca_texto": "#000000",
         "perigo": "#FF4D4D",
+        "perigo_hover": "#FF8080",
         "sucesso": "#4DFF88",
         "cod_comentario": "#B0B0B0",
         "cod_texto": "#4DFF88",
@@ -180,7 +189,7 @@ TEMA_PERSONALIZADO = "Personalizado"
 RENDERIZACOES = {
     "prosa": {
         "nome": "Prosa",
-        "descricao": "Romance, contos, ficcao. Texto corrido e leitura longa.",
+        "descricao": "Romance, contos, ficção. Texto corrido e leitura longa.",
         "recuo_paragrafo": True,
         "altura_linha": 1.75,
         "largura_coluna": 66,
@@ -192,8 +201,8 @@ RENDERIZACOES = {
         "destacar_avisos": False,
     },
     "tecnico": {
-        "nome": "Tecnico",
-        "descricao": "Engenharia, medicina, direito, administracao. Muitos titulos e listas.",
+        "nome": "Técnico",
+        "descricao": "Engenharia, medicina, direito, administração. Muitos títulos e listas.",
         "recuo_paragrafo": False,
         "altura_linha": 1.6,
         "largura_coluna": 74,
@@ -206,8 +215,8 @@ RENDERIZACOES = {
         "destacar_avisos": True,
     },
     "programacao": {
-        "nome": "Programacao",
-        "descricao": "Python, Java, JavaScript. Blocos de codigo e terminal.",
+        "nome": "Programação",
+        "descricao": "Python, Java, JavaScript. Blocos de código e terminal.",
         "recuo_paragrafo": False,
         "altura_linha": 1.55,
         "largura_coluna": 78,
@@ -219,8 +228,8 @@ RENDERIZACOES = {
         "destacar_avisos": True,
     },
     "matematica": {
-        "nome": "Matematica",
-        "descricao": "Formulas, equacoes e simbolos. Preserva alinhamento.",
+        "nome": "Matemática",
+        "descricao": "Fórmulas, equações e símbolos. Preserva alinhamento.",
         "recuo_paragrafo": False,
         "altura_linha": 1.85,          # formulas precisam de ar entre linhas
         "largura_coluna": 72,
@@ -234,7 +243,7 @@ RENDERIZACOES = {
     },
     "hq": {
         "nome": "HQ / Mangá / Digitalizado",
-        "descricao": "Quase sem texto (quadrinho ou pagina escaneada). A pagina e a imagem.",
+        "descricao": "Quase sem texto (quadrinho ou página escaneada). A página é a imagem.",
         "recuo_paragrafo": False,
         "altura_linha": 1.4,
         "largura_coluna": 120,
@@ -247,7 +256,7 @@ RENDERIZACOES = {
     },
     "revista": {
         "nome": "Revista",
-        "descricao": "Diagramacao complexa em colunas. Mantem o layout original.",
+        "descricao": "Diagramação complexa em colunas. Mantém o layout original.",
         "recuo_paragrafo": False,
         "altura_linha": 1.5,
         "largura_coluna": 120,
@@ -281,23 +290,40 @@ def preset_render(nome):
 
 # ---- CAMADA 2: categoria (so organiza a estante; nao muda a leitura)
 CATEGORIAS = [
-    "", "Computacao", "Engenharia", "Matematica", "Medicina", "Direito",
-    "Historia", "Geografia", "Economia", "Filosofia", "Psicologia",
-    "Literatura", "Infantil", "Idiomas", "Negocios", "Ciencias", "Religiao",
-    "Academico", "Outros",
+    "", "Computação", "Engenharia", "Matemática", "Medicina", "Direito",
+    "História", "Geografia", "Economia", "Filosofia", "Psicologia",
+    "Literatura", "Infantil", "Idiomas", "Negócios", "Ciências", "Religião",
+    "Acadêmico", "Outros",
 ]
+
+
+def _sem_acento(texto):
+    import unicodedata
+    decomposto = unicodedata.normalize("NFKD", texto or "")
+    return "".join(c for c in decomposto if not unicodedata.combining(c))
+
+
+def normalizar_categoria(valor):
+    """Grafia atual da categoria. Ate a 2.4 os nomes eram gravados sem acento
+    ("Computacao"): o livro nao pode perder a categoria por isso."""
+    valor = (valor or "").strip()
+    chave = _sem_acento(valor).lower()
+    for categoria in CATEGORIAS:
+        if categoria and _sem_acento(categoria).lower() == chave:
+            return categoria
+    return valor
 
 # Palpite de categoria pelo titulo. E so um chute inicial: a categoria nao
 # altera a leitura, entao errar aqui nao estraga nada, e o usuario ajusta.
 _PISTAS_CATEGORIA = {
-    "Computacao": ("python", "java", "javascript", "django", "programa",
+    "Computação": ("python", "java", "javascript", "django", "programa",
                    "codigo", "software", "algoritmo", "dados", "web", "sql",
                    "linux", "redes neurais", "machine learning"),
     "Engenharia": ("engenharia", "mecanica", "eletrica", "civil", "estrutur"),
-    "Matematica": ("matematica", "calculo", "algebra", "geometria", "estatistica"),
+    "Matemática": ("matematica", "calculo", "algebra", "geometria", "estatistica"),
     "Medicina": ("medicina", "anatomia", "farmac", "clinic", "enfermagem"),
     "Direito": ("direito", "juridic", "constituc", "penal", "civil comentado"),
-    "Historia": ("historia", "guerra", "imperio", "civilizac"),
+    "História": ("historia", "guerra", "imperio", "civilizac"),
     "Geografia": ("geografia", "atlas", "mapa", "geopolit"),
     "Economia": ("economia", "financ", "investi", "contabil"),
     "Filosofia": ("filosofia", "etica", "metafisic"),
@@ -305,14 +331,15 @@ _PISTAS_CATEGORIA = {
     "Literatura": ("romance", "contos", "poesia", "cronicas", "novela"),
     "Infantil": ("infantil", "crianca"),
     "Idiomas": ("ingles", "espanhol", "frances", "gramatica", "idioma"),
-    "Negocios": ("negocio", "gestao", "marketing", "lideranca", "empreend"),
-    "Religiao": ("biblia", "religi", "teolog", "espiritual"),
+    "Negócios": ("negocio", "gestao", "marketing", "lideranca", "empreend"),
+    "Religião": ("biblia", "religi", "teolog", "espiritual"),
 }
 
 
 def adivinhar_categoria(titulo, autor=""):
     """Palpite pelo titulo, so para pre-preencher o campo na estante."""
-    alvo = f"{titulo or ''} {autor or ''}".lower()
+    # Sem acento: as pistas sao escritas assim ("matematica" acha "Matemática").
+    alvo = _sem_acento(f"{titulo or ''} {autor or ''}").lower()
     for categoria, pistas in _PISTAS_CATEGORIA.items():
         if any(pista in alvo for pista in pistas):
             return categoria
@@ -363,6 +390,77 @@ def eh_escura(cor):
     return luminancia(cor) < 0.45
 
 
+def _luminancia_wcag(cor):
+    def canal(valor):
+        valor /= 255
+        return valor / 12.92 if valor <= 0.03928 else ((valor + 0.055) / 1.055) ** 2.4
+    r, g, b = (canal(v) for v in _para_rgb(cor))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contraste(cor_a, cor_b):
+    """Razao de contraste da WCAG 2 (1 a 21). Texto comum pede >= 4,5."""
+    a, b = _luminancia_wcag(cor_a), _luminancia_wcag(cor_b)
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+
+def texto_sobre(fundo, claro="#FFFFFF", escuro="#111111"):
+    """A cor de texto (clara ou escura) que mais contrasta com `fundo`."""
+    return claro if contraste(claro, fundo) >= contraste(escuro, fundo) else escuro
+
+
+def fundo_legivel(fundo, texto, minimo=4.5):
+    """Escurece (ou clareia) `fundo` ate `texto` ficar legivel sobre ele.
+
+    Serve aos botoes: o violeta do tema Escuro e otimo como cor de destaque
+    em texto sobre o azul-marinho, mas com texto branco por cima dava 3,3:1.
+    Um token so nao atende os dois usos -- entao o botao ajusta o proprio
+    preenchimento em vez de o tema inteiro perder contraste.
+    """
+    if contraste(texto, fundo) >= minimo:
+        return fundo
+    alvo = "#000000" if _luminancia_wcag(texto) > 0.5 else "#FFFFFF"
+    for passo in range(1, 13):
+        candidato = misturar(fundo, alvo, passo * 0.05)
+        if contraste(texto, candidato) >= minimo:
+            return candidato
+    return misturar(fundo, alvo, 0.6)
+
+
+def _suave_legivel(texto, papel, peso=0.42, minimo=4.5, fundos=()):
+    """Texto secundario derivado, mas nunca abaixo de 4,5:1 sobre o papel --
+    nem sobre `fundos` (barras e superficies onde ele tambem aparece)."""
+    superficies = (papel,) + tuple(fundos)
+
+    def legivel(cor):
+        return min(contraste(cor, s) for s in superficies) >= minimo
+
+    while peso > 0.05:
+        cor = misturar(texto, papel, peso)
+        if legivel(cor):
+            return cor
+        peso -= 0.04
+    # Paletas de pouco contraste (Solarized): nem o proprio texto passa.
+    # Em vez de desistir, afasta do papel ate o minimo.
+    extremo = "#FFFFFF" if eh_escura(papel) else "#000000"
+    for passo in range(1, 21):
+        cor = misturar(texto, extremo, passo * 0.05)
+        if legivel(cor):
+            return cor
+    return extremo
+
+
+def _texto_legivel(texto, extremo, superficies, peso=0.12, minimo=4.5):
+    """Texto principal das barras: o da pagina puxado para o extremo, o
+    quanto for preciso para passar de 4,5:1 em todas as superficies."""
+    while peso < 1.0:
+        cor = misturar(texto, extremo, peso)
+        if min(contraste(cor, s) for s in superficies) >= minimo:
+            return cor
+        peso += 0.04
+    return extremo
+
+
 def montar_tema(papel, texto, destaque):
     """Deriva a paleta inteira do aplicativo a partir de tres cores.
 
@@ -380,15 +478,18 @@ def montar_tema(papel, texto, destaque):
         fundo = misturar(papel, "#FFFFFF", 0.07)
     else:
         fundo = misturar(papel, "#000000", 0.20 if escuro else 0.07)
+    superficie = misturar(papel, contraste, 0.06)
+    superficie_alt = misturar(papel, contraste, 0.13)
 
     return {
         "modo": "dark" if escuro else "light",
         "fundo": fundo,
-        "superficie": misturar(papel, contraste, 0.06),
-        "superficie_alt": misturar(papel, contraste, 0.13),
+        "superficie": superficie,
+        "superficie_alt": superficie_alt,
         "borda": misturar(papel, contraste, 0.22),
-        "texto": misturar(texto, contraste, 0.12),
-        "texto_suave": misturar(texto, papel, 0.42),
+        "texto": _texto_legivel(texto, contraste, (papel, fundo, superficie, superficie_alt)),
+        "texto_suave": _suave_legivel(texto, papel,
+                                      fundos=(fundo, superficie, superficie_alt)),
         "destaque": destaque,
         "destaque_hover": misturar(destaque, oposto, 0.22),
         "texto_destaque": "#FFFFFF" if eh_escura(destaque) else "#101010",
@@ -400,6 +501,7 @@ def montar_tema(papel, texto, destaque):
         "busca": misturar(papel, "#00B4D8", 0.55),
         "busca_texto": "#FFFFFF" if escuro else "#062B33",
         "perigo": "#EF4444" if escuro else "#DC2626",
+        "perigo_hover": "#C53030" if escuro else "#B91C1C",
         "sucesso": "#22C55E" if escuro else "#16A34A",
         # Realce de codigo derivado do papel: matizes fixos, luminosidade
         # ajustada para manter contraste tanto no claro quanto no escuro.
@@ -445,7 +547,7 @@ class _Tema:
         try:
             return self.__dict__["_cores"][item]
         except KeyError:
-            raise AttributeError(f"Cor '{item}' nao existe no tema") from None
+            raise AttributeError(f"Cor '{item}' não existe no tema") from None
 
 
 T = _Tema()
@@ -456,7 +558,7 @@ FONTES_LEITURA = {
     "Georgia (serifada)": "Georgia",
     "Cambria (serifada)": "Cambria",
     "Segoe UI (sem serifa)": "Segoe UI",
-    "Verdana (legivel)": "Verdana",
+    "Verdana (legível)": "Verdana",
     "Tahoma (compacta)": "Tahoma",
     "Consolas (mono)": "Consolas",
 }
@@ -475,24 +577,24 @@ ALTURA_LINHA_PADRAO = 1.6
 
 # ------------------------------------------------------- VIRADA DE PAGINA
 # Como o leitor avanca de pagina. Cada modo troca o gesto, nunca o conteudo.
-MODO_LIVRE = "Rolagem continua"
+MODO_LIVRE = "Rolagem contínua"
 MODO_FOLHA = "Folhear (cabe na tela)"
-MODO_BOTOES = "Botoes flutuantes"
+MODO_BOTOES = "Botões flutuantes"
 MODO_MARGEM = "Clique na margem"
-MODO_AUTO = "Rolagem automatica"
+MODO_AUTO = "Rolagem automática"
 
 MODOS_VIRADA = {
-    MODO_LIVRE: "Texto corrido: a roda rola e emenda uma pagina na outra.",
+    MODO_LIVRE: "Texto corrido: a roda rola e emenda uma página na outra.",
     MODO_FOLHA: "Sem rolagem: o texto cabe na tela, como um livro. Roda, "
-                "setas, espaco ou clique na margem viram a folha.",
-    MODO_BOTOES: "Setas surgem nas laterais ao chegar ao fim. So elas viram.",
-    MODO_MARGEM: "Clicar na margem esquerda ou direita vira a pagina.",
-    MODO_AUTO: "A pagina rola sozinha e avanca ao chegar ao fim.",
+                "setas, espaço ou clique na margem viram a folha.",
+    MODO_BOTOES: "Setas surgem nas laterais ao chegar ao fim. Só elas viram.",
+    MODO_MARGEM: "Clicar na margem esquerda ou direita vira a página.",
+    MODO_AUTO: "A página rola sozinha e avança ao chegar ao fim.",
 }
 MODO_VIRADA_PADRAO = MODO_LIVRE
 
 # Nomes antigos gravados na configuracao de quem ja usava o app.
-_MODOS_ANTIGOS = {"Livre": MODO_LIVRE}
+_MODOS_ANTIGOS = {"Livre": MODO_LIVRE, "Rolagem continua": MODO_LIVRE}
 
 
 def normalizar_modo_virada(valor):

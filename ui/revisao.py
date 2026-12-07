@@ -14,13 +14,14 @@ import tkinter as tk
 import customtkinter as ctk
 
 import ui.componentes as C
+from core.texto import plural
 from configuracoes import ESP, FONTE_UI, RAIO, T
 import services.revisao as revisao
 
 # Notas do SM-2 (0..5) por botao. "Errei" reinicia o cartao; os outros
 # espacam cada vez mais.
-_BOTOES_NOTA = (("Errei", 1, "#E5534B"), ("Dificil", 3, "#D4A72C"),
-                ("Bom", 4, "#3FB950"), ("Facil", 5, "#3FD3F2"))
+_BOTOES_NOTA = (("Errei", 1, "#E5534B"), ("Difícil", 3, "#D4A72C"),
+                ("Bom", 4, "#3FB950"), ("Fácil", 5, "#3FD3F2"))
 
 
 def _formatar_tempo(segundos):
@@ -36,11 +37,11 @@ class JanelaRevisao(ctk.CTkToplevel):
 
     def __init__(self, master, ao_ir_para=None, id_livro=None):
         super().__init__(master)
-        self.title("Revisao e estatisticas")
-        self.geometry("560x640")
+        # Mesmo caminho dos outros modais: centraliza sobre a janela, cabe no
+        # monitor (escala incluida) e acompanha o "sempre no topo" -- antes
+        # abria no canto e, com a janela fixada, nascia atras dela.
+        C.preparar_modal(self, "Revisão e estatísticas", 560, 640, master.winfo_toplevel())
         self.minsize(420, 480)
-        self.configure(fg_color=T.fundo)
-        self.transient(master.winfo_toplevel())
         self.ao_ir_para = ao_ir_para
         self.id_livro = id_livro
         self.cartoes = []
@@ -52,22 +53,13 @@ class JanelaRevisao(ctk.CTkToplevel):
                                    text_color=T.texto)
         self.abas.pack(fill="both", expand=True, padx=ESP["md"], pady=ESP["md"])
         self._aba_rev = self.abas.add("Revisar")
-        self._aba_est = self.abas.add("Estatisticas")
+        self._aba_est = self.abas.add("Estatísticas")
         self._montar_revisao()
         self._montar_estatisticas_vazio()
-        self.bind("<Escape>", lambda e: self.destroy())
         for tecla, nota in (("1", 1), ("2", 3), ("3", 4), ("4", 5)):
             self.bind(tecla, lambda e, n=nota: self._responder(n))
         self.bind("<space>", lambda e: self._mostrar_verso())
         self.after(50, self._carregar)
-        self.after(200, self._para_frente)
-
-    def _para_frente(self):
-        try:
-            self.lift()
-            self.focus_force()
-        except Exception:
-            pass
 
     # ------------------------------------------------------------ revisao
     def _montar_revisao(self):
@@ -89,7 +81,7 @@ class JanelaRevisao(ctk.CTkToplevel):
 
         self.linha_acoes = C.quadro(aba, "transparent")
         self.linha_acoes.pack(fill="x", padx=ESP["sm"], pady=(0, ESP["sm"]))
-        self.btn_mostrar = C.botao(self.linha_acoes, "Mostrar resposta  (espaco)",
+        self.btn_mostrar = C.botao(self.linha_acoes, "Mostrar resposta  (espaço)",
                                    self._mostrar_verso, largura=220)
         self.btn_mostrar.pack(side="left")
         self.btn_ir = C.botao(self.linha_acoes, "Abrir no livro", self._ir_para_origem,
@@ -114,11 +106,13 @@ class JanelaRevisao(ctk.CTkToplevel):
             except Exception as erro:
                 cartoes, estat = [], None
                 print(f"[Revisao] {erro}")
-            self.after(0, lambda: self._carregado(cartoes, estat))
+            # Pela fila da interface: `self.after` chamado desta thread e o
+            # tipo de coisa que de vez em quando derruba o Tk.
+            C.na_ui(lambda: self._carregado(cartoes, estat), self)
         threading.Thread(target=trabalhador, daemon=True).start()
 
     def _carregado(self, cartoes, estat):
-        if not self.winfo_exists():
+        if not C._existe(self):
             return
         self.cartoes = list(cartoes)
         self._proximo()
@@ -132,19 +126,19 @@ class JanelaRevisao(ctk.CTkToplevel):
         if not self.cartoes:
             self.atual = None
             self.lbl_fila.configure(text="Tudo revisado por hoje.")
-            self.lbl_origem.configure(text="Novos grifos viram cartoes sozinhos e voltam "
+            self.lbl_origem.configure(text="Novos grifos viram cartões sozinhos e voltam "
                                            "no dia certo.")
-            self._escrever(self.caixa_frente, "Nenhum cartao pendente. ✓")
+            self._escrever(self.caixa_frente, "Nenhum cartão pendente. ✓")
             self.btn_mostrar.configure(state="disabled")
             self.btn_ir.configure(state="disabled")
             return
         self.atual = self.cartoes.pop(0)
         restantes = len(self.cartoes) + 1
-        self.lbl_fila.configure(text=f"{restantes} cartao(oes) para hoje"
+        self.lbl_fila.configure(text=plural(restantes, "cartão", "cartões") + " para hoje"
                                      + ("  ·  novo" if self.atual.novo else ""))
         origem = self.atual.titulo_livro or ""
         if self.atual.pagina is not None and origem:
-            origem += f"  ·  pagina {self.atual.pagina + 1}"
+            origem += f"  ·  página {self.atual.pagina + 1}"
         self.lbl_origem.configure(text=origem)
         self.btn_ir.configure(state="normal" if self.atual.id_livro else "disabled")
         self._escrever(self.caixa_frente, self.atual.frente or "(sem texto)")
@@ -152,7 +146,7 @@ class JanelaRevisao(ctk.CTkToplevel):
     def _mostrar_verso(self):
         if self.atual is None or self.linha_notas.winfo_ismapped():
             return
-        verso = self.atual.verso or "Sem nota nesta pagina. Lembrou do contexto?"
+        verso = self.atual.verso or "Sem nota nesta página. Lembrou do contexto?"
         self._escrever(self.caixa_verso, verso)
         self.caixa_verso.pack(fill="x", padx=ESP["sm"], pady=(0, ESP["sm"]),
                               before=self.linha_acoes)
@@ -195,7 +189,7 @@ class JanelaRevisao(ctk.CTkToplevel):
 
         cartoes = C.quadro(aba, "transparent")
         cartoes.pack(fill="x", padx=ESP["sm"], pady=ESP["sm"])
-        ritmo = (f"{est.paginas_por_hora:.0f} pag/h" if est.paginas_por_hora
+        ritmo = (f"{est.paginas_por_hora:.0f} pág/h" if est.paginas_por_hora
                  else "—")
         for i, (titulo, valor) in enumerate((
                 ("Dias seguidos", f"{est.sequencia_atual}"),
@@ -206,7 +200,7 @@ class JanelaRevisao(ctk.CTkToplevel):
             caixa.grid(row=0, column=i, sticky="nsew", padx=3)
             cartoes.grid_columnconfigure(i, weight=1)
             C.rotulo(caixa, valor, 18, "bold", ancora="center").pack(pady=(ESP["sm"], 0))
-            C.rotulo(caixa, titulo, 9, "normal", "texto_suave", ancora="center").pack(
+            C.rotulo(caixa, titulo, 10, "normal", "texto_suave", ancora="center").pack(
                 pady=(0, ESP["sm"]))
 
         C.rotulo(aba, "Minutos por dia (30 dias)", 11, "bold").pack(
@@ -217,7 +211,8 @@ class JanelaRevisao(ctk.CTkToplevel):
         grafico.bind("<Configure>", lambda e, d=est.dias: self._desenhar_barras(grafico, d))
 
         if est.cartoes_pendentes:
-            C.rotulo(aba, f"{est.cartoes_pendentes} cartao(oes) esperando revisao.",
+            C.rotulo(aba, plural(est.cartoes_pendentes, "cartão esperando", "cartões esperando")
+                     + " revisão.",
                      10, "normal", "texto_suave").pack(fill="x", padx=ESP["sm"],
                                                          pady=(ESP["sm"], 0))
         if est.por_livro:
@@ -228,13 +223,13 @@ class JanelaRevisao(ctk.CTkToplevel):
                 linha = C.quadro(aba, "transparent")
                 linha.pack(fill="x", padx=ESP["sm"], pady=1)
                 C.rotulo(linha, (item.titulo or "Livro")[:42], 10).pack(side="left")
-                C.rotulo(linha, f"{_formatar_tempo(item.segundos)} · {item.paginas} pag",
+                C.rotulo(linha, f"{_formatar_tempo(item.segundos)} · {item.paginas} pág.",
                          10, "normal", "texto_suave").pack(side="right")
                 barra = C.BarraProgresso(aba, altura=4)
                 barra.pack(fill="x", padx=ESP["sm"], pady=(0, 4))
                 barra.set(item.segundos / maior)
         elif not est.total_segundos:
-            C.rotulo(aba, "As estatisticas comecam a contar a partir de agora.",
+            C.rotulo(aba, "As estatísticas começam a contar a partir de agora.",
                      10, "normal", "texto_suave").pack(fill="x", padx=ESP["sm"],
                                                          pady=ESP["md"])
 
@@ -255,7 +250,8 @@ class JanelaRevisao(ctk.CTkToplevel):
             x1 = (i + 1) * passo - passo * 0.18
             canvas.create_rectangle(x0, altura - 14 - max(2, h), x1, altura - 14,
                                     fill=cor if dia.segundos else apagada, width=0)
+        # Rotulos em texto_suave: na cor da borda davam 1,3:1 -- invisiveis.
         canvas.create_text(2, altura - 2, anchor="sw", text=f"{dias[0].data[8:10]}/{dias[0].data[5:7]}",
-                           fill=apagada, font=(FONTE_UI, 8))
+                           fill=T.texto_suave, font=(FONTE_UI, 9))
         canvas.create_text(largura - 2, altura - 2, anchor="se", text="hoje",
-                           fill=apagada, font=(FONTE_UI, 8))
+                           fill=T.texto_suave, font=(FONTE_UI, 9))

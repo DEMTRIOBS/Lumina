@@ -5,6 +5,7 @@ Todas passam por `C.preparar_modal`, que centraliza sobre a janela principal,
 aplica o tema, prende a janela acima da dona com `transient()` e fecha com Esc.
 """
 import io
+import os
 import threading
 
 import customtkinter as ctk
@@ -14,6 +15,7 @@ import ui.componentes as C
 from configuracoes import (APP_NOME, APP_VERSAO, ESP, FONTE_UI,
                            PALETAS_PRONTAS, RAIO, T, montar_tema)
 from core.paths import user_path
+from core.texto import plural
 
 
 class Modais:
@@ -30,23 +32,36 @@ class Modais:
         corpo = C.quadro(modal, "transparent")
         corpo.pack(fill="both", expand=True, padx=ESP["xl"], pady=ESP["xl"])
 
+        # Os botoes entram PRIMEIRO no pack: com texto longo, quem ficava
+        # sem espaco eram eles -- e na remocao de varios livros sobrava so
+        # o Enter, que confirmava a acao destrutiva.
+        acoes = C.quadro(corpo, "transparent")
+        acoes.pack(side="bottom", fill="x", pady=(ESP["md"], 0))
+
         C.rotulo(corpo, titulo, 16, "bold").pack(fill="x")
         C.rotulo(corpo, mensagem, 12, "normal", "texto_suave", wraplength=400,
-                 justify="left").pack(fill="x", pady=ESP["md"])
-
-        acoes = C.quadro(corpo, "transparent")
-        acoes.pack(side="bottom", fill="x")
+                 justify="left").pack(fill="x", pady=(ESP["md"], 0))
 
         def confirmar():
             C.fechar_modal(modal)
             if ao_confirmar:
                 ao_confirmar()
 
-        C.botao(acoes, texto_ok, confirmar, largura=140,
-                variante="perigo" if perigo else "primario").pack(side="right")
-        C.botao(acoes, texto_cancelar, lambda: C.fechar_modal(modal), largura=110,
-                variante="secundario").pack(side="right", padx=ESP["sm"])
-        modal.bind("<Return>", lambda e: confirmar())
+        botao_ok = C.botao(acoes, texto_ok, confirmar, largura=140,
+                           variante="perigo" if perigo else "primario")
+        botao_ok.pack(side="right")
+        botao_cancelar = C.botao(acoes, texto_cancelar, lambda: C.fechar_modal(modal),
+                                 largura=110, variante="secundario")
+        botao_cancelar.pack(side="right", padx=ESP["sm"])
+        if perigo:
+            # Enter por habito nao pode apagar nada: na acao destrutiva o
+            # teclado so confirma de proposito (Tab ate o botao + espaco).
+            botao_ok.bind("<Return>", lambda e: confirmar())
+            botao_ok.bind("<space>", lambda e: confirmar())
+            botao_cancelar.bind("<Return>", lambda e: C.fechar_modal(modal))
+        else:
+            modal.bind("<Return>", lambda e: confirmar())
+        C.ajustar_ao_conteudo(modal, corpo)
         return modal
 
     @staticmethod
@@ -55,11 +70,14 @@ class Modais:
         C.preparar_modal(modal, titulo, 470, 250, pai.winfo_toplevel())
         corpo = C.quadro(modal, "transparent")
         corpo.pack(fill="both", expand=True, padx=ESP["xl"], pady=ESP["xl"])
+        # Botao primeiro (ver confirmar): nas boas-vindas ele ficava com 0 px.
+        C.botao(corpo, "Entendi", lambda: C.fechar_modal(modal),
+                largura=120).pack(side="bottom", anchor="e", pady=(ESP["md"], 0))
         C.rotulo(corpo, titulo, 16, "bold").pack(fill="x")
         C.rotulo(corpo, mensagem, 12, "normal", "texto_suave", wraplength=400,
-                 justify="left").pack(fill="x", pady=ESP["md"])
-        C.botao(corpo, "Entendi", lambda: C.fechar_modal(modal),
-                largura=120).pack(side="bottom", anchor="e")
+                 justify="left").pack(fill="x", pady=(ESP["md"], 0))
+        modal.bind("<Return>", lambda e: C.fechar_modal(modal))
+        C.ajustar_ao_conteudo(modal, corpo)
         return modal
 
     # =====================================================================
@@ -75,16 +93,25 @@ class Modais:
         corpo = C.quadro(modal, "transparent")
         corpo.pack(fill="both", expand=True, padx=ESP["xl"], pady=ESP["xl"])
 
+        acoes = C.quadro(corpo, "transparent")
+        acoes.pack(side="bottom", fill="x", pady=(ESP["md"], 0))
+
         C.rotulo(corpo, titulo, 16, "bold").pack(fill="x")
-        C.rotulo(corpo, descricao, 11, "normal", "texto_suave").pack(
-            fill="x", pady=(2, ESP["md"]))
+        C.rotulo(corpo, descricao, 11, "normal", "texto_suave", wraplength=380,
+                 justify="left").pack(fill="x", pady=(2, ESP["md"]))
 
         campo = C.campo(corpo, dica, largura=380, altura=36)
         campo.pack(fill="x")
         campo.insert(0, valor_inicial or "")
-        modal.after(320, lambda: (campo.focus_set(), campo.select_range(0, "end")))
 
-        aviso = C.rotulo(corpo, "", 10, "normal", "perigo")
+        def focar():
+            # O modal pode ter sido fechado nesses 320 ms.
+            if C._existe(campo):
+                campo.focus_set()
+                campo.select_range(0, "end")
+        modal.after(320, focar)
+
+        aviso = C.rotulo(corpo, "", 11, "normal", "perigo")
         aviso.pack(fill="x", pady=(ESP["xs"], 0))
 
         def confirmar(_=None):
@@ -96,12 +123,11 @@ class Modais:
             C.fechar_modal(modal)
             ao_confirmar(nome)
 
-        acoes = C.quadro(corpo, "transparent")
-        acoes.pack(side="bottom", fill="x")
         C.botao(acoes, texto_ok, confirmar, largura=130).pack(side="right")
         C.botao(acoes, "Cancelar", lambda: C.fechar_modal(modal), largura=110,
                 variante="secundario").pack(side="right", padx=ESP["sm"])
         modal.bind("<Return>", confirmar)
+        C.ajustar_ao_conteudo(modal, corpo)
         return modal
 
     @staticmethod
@@ -184,7 +210,7 @@ class Modais:
                   selecionado=atual == pasta["id_pasta"])
 
         if not arvore and not permitir_raiz:
-            C.rotulo(lista, "Nenhuma pasta disponivel como destino.", 11, "normal",
+            C.rotulo(lista, "Nenhuma pasta disponível como destino.", 11, "normal",
                      "texto_suave").pack(padx=ESP["md"], pady=ESP["lg"])
 
         def nova():
@@ -240,7 +266,7 @@ class Modais:
                               border_width=1)
         previa.pack(fill="x")
         previa.pack_propagate(False)
-        titulo_previa = ctk.CTkLabel(previa, text="Capitulo 1", anchor="w",
+        titulo_previa = ctk.CTkLabel(previa, text="Capítulo 1", anchor="w",
                                      font=ctk.CTkFont("Georgia", 16, "bold"))
         titulo_previa.pack(fill="x", padx=ESP["md"], pady=(ESP["sm"], 0))
         texto_previa = ctk.CTkLabel(
@@ -281,7 +307,7 @@ class Modais:
                 estado[chave] = escolha[1].upper()
                 atualizar_previa()
 
-        for chave, rotulo_txt in (("papel", "Pagina"), ("texto", "Texto"),
+        for chave, rotulo_txt in (("papel", "Página"), ("texto", "Texto"),
                                   ("destaque", "Destaque")):
             bloco = C.quadro(linha, "transparent")
             bloco.pack(side="left", expand=True, fill="x", padx=(0, ESP["sm"]))
@@ -351,8 +377,8 @@ class Modais:
 
         C.rotulo(corpo, pasta["nome"], 15, "bold", wraplength=340,
                  justify="left").pack(fill="x")
-        C.rotulo(corpo, f"{pasta['n_livros']} livro(s) diretos  ·  "
-                        f"{pasta['n_filhas']} subpasta(s)", 10, "normal",
+        C.rotulo(corpo, plural(pasta["n_livros"], "livro direto", "livros diretos")
+                 + "  ·  " + plural(pasta["n_filhas"], "subpasta"), 10, "normal",
                  "texto_suave").pack(fill="x", pady=(ESP["xs"], 0))
 
         C.separador(corpo)
@@ -372,6 +398,9 @@ class Modais:
         ):
             C.botao(corpo, texto, envolver(comando), largura=360, altura=36,
                     variante=variante, icone=icone, ancora="w").pack(fill="x", pady=3)
+        # Nome longo de pasta quebra em 2-3 linhas e empurrava "Excluir" para
+        # fora da janela.
+        C.ajustar_ao_conteudo(modal, corpo, folga=2 * ESP["lg"])
         return modal
 
     # =====================================================================
@@ -387,15 +416,15 @@ class Modais:
         corpo = C.quadro(modal, "transparent")
         corpo.pack(fill="both", expand=True, padx=ESP["lg"], pady=ESP["lg"])
 
-        C.rotulo(corpo, livro.get("titulo") or "Sem titulo", 14, "bold",
+        C.rotulo(corpo, livro.get("titulo") or "Sem título", 14, "bold",
                  wraplength=360, justify="left").pack(fill="x")
         if livro.get("autor"):
             C.rotulo(corpo, livro["autor"], 11, "normal", "texto_suave").pack(fill="x")
 
         segundos = livro.get("segundos_lidos") or 0
         detalhes = [
-            f"{livro.get('total_paginas') or '?'} paginas",
-            f"lendo a pagina {(livro.get('pagina_atual') or 0) + 1}",
+            f"{livro.get('total_paginas') or '?'} páginas",
+            f"lendo a página {(livro.get('pagina_atual') or 0) + 1}",
             f"{segundos // 3600}h {(segundos % 3600) // 60}min de leitura",
         ]
         C.rotulo(corpo, "  ·  ".join(detalhes), 10, "normal", "texto_suave").pack(
@@ -427,6 +456,9 @@ class Modais:
         for texto, icone, comando, variante in opcoes:
             C.botao(corpo, texto, envolver(comando), largura=380, altura=36,
                     variante=variante, icone=icone, ancora="w").pack(fill="x", pady=3)
+        # Titulo + caminho longos somam linhas; sem isto "Remover da
+        # biblioteca" ficava cortado a 125%/150%.
+        C.ajustar_ao_conteudo(modal, corpo, folga=2 * ESP["lg"])
         return modal
 
     # =====================================================================
@@ -435,7 +467,7 @@ class Modais:
     @staticmethod
     def abrir_notas(pai, banco, id_livro, pagina, ao_salvar=None):
         modal = ctk.CTkToplevel(pai)
-        C.preparar_modal(modal, f"Anotacoes — pagina {pagina + 1}", 560, 460,
+        C.preparar_modal(modal, f"Anotações — página {pagina + 1}", 560, 460,
                          pai.winfo_toplevel())
 
         corpo = C.quadro(modal, "transparent")
@@ -443,7 +475,7 @@ class Modais:
 
         cabecalho = C.quadro(corpo, "transparent")
         cabecalho.pack(fill="x")
-        C.rotulo(cabecalho, f"Anotacoes da pagina {pagina + 1}", 14, "bold").pack(side="left")
+        C.rotulo(cabecalho, f"Anotações da página {pagina + 1}", 14, "bold").pack(side="left")
         C.rotulo(cabecalho, "Ctrl+S salva", 10, "normal", "texto_suave",
                  ancora="e").pack(side="right")
 
@@ -472,7 +504,7 @@ class Modais:
             if alterado:
                 salvar()
                 try:
-                    C.Toast.mostrar(pai, "Anotacao salva.", "ok", 1200)
+                    C.Toast.mostrar(pai, "Anotação salva.", "ok", 1200)
                 except Exception:
                     pass
             else:
@@ -502,7 +534,7 @@ class Modais:
             if original.mode not in ("RGB", "RGBA", "L"):
                 original = original.convert("RGB")
         except Exception:
-            C.rotulo(modal, "Nao foi possivel abrir esta imagem.", 12, "normal",
+            C.rotulo(modal, "Não foi possível abrir esta imagem.", 12, "normal",
                      "texto_suave", ancora="center").pack(expand=True)
             return modal
 
@@ -550,15 +582,22 @@ class Modais:
 
         def salvar():
             from tkinter import filedialog
+            # parent=modal: sem ele o dialogo nascia atras do visualizador
+            # quando a janela principal esta "sempre no topo". E a pasta
+            # inicial era a de DADOS do app (%APPDATA%\Lumina), nao a do usuario.
+            casa = os.path.expanduser("~")
+            imagens = os.path.join(casa, "Pictures")
             destino = filedialog.asksaveasfilename(
-                defaultextension=".png", initialdir=user_path(),
+                parent=modal, title="Salvar imagem",
+                defaultextension=".png", initialfile="imagem.png",
+                initialdir=imagens if os.path.isdir(imagens) else casa,
                 filetypes=[("Imagem PNG", "*.png")])
             if destino:
                 try:
                     original.save(destino)
                     C.Toast.mostrar(pai, "Imagem salva.", "ok")
                 except Exception as erro:
-                    C.Toast.mostrar(pai, f"Falha ao salvar: {erro}", "erro")
+                    C.Toast.mostrar(pai, f"Falha ao salvar: {C.mensagem_erro(erro)}", "erro")
 
         C.botao(controles, "Salvar", salvar, largura=90, altura=30,
                 variante="secundario").pack(side="left", padx=(0, ESP["lg"]))
@@ -570,10 +609,15 @@ class Modais:
     # =====================================================================
     # CONFIGURACOES
     # =====================================================================
+    ABAS_CONFIGURACOES = ("Aparência", "Assistente de IA", "Voz", "Contexto",
+                          "Atalhos", "Sobre")
+
     @staticmethod
-    def abrir_configuracoes(pai, cfg, ao_mudar_tema=None):
+    def abrir_configuracoes(pai, cfg, ao_mudar_tema=None, aba=None):
+        """Configuracoes. `aba` abre direto numa delas (ex.: "Atalhos", que
+        e o destino do F1)."""
         modal = ctk.CTkToplevel(pai)
-        C.preparar_modal(modal, "Configuracoes", 660, 640, pai.winfo_toplevel())
+        C.preparar_modal(modal, "Configurações", 660, 640, pai.winfo_toplevel())
 
         abas = ctk.CTkTabview(modal, fg_color=T.superficie, segmented_button_fg_color=T.superficie_alt,
                               segmented_button_selected_color=T.destaque,
@@ -581,18 +625,91 @@ class Modais:
                               segmented_button_unselected_color=T.superficie_alt,
                               text_color=T.texto, corner_radius=RAIO["md"])
         abas.pack(fill="both", expand=True, padx=ESP["md"], pady=ESP["md"])
-        aba_ia = abas.add("Assistente de IA")
-        aba_voz = abas.add("Voz")
-        aba_ctx = abas.add("Contexto")
-        aba_atalhos = abas.add("Atalhos")
-        aba_sobre = abas.add("Sobre")
+        paginas = {nome: abas.add(nome) for nome in Modais.ABAS_CONFIGURACOES}
 
-        Modais._aba_ia(aba_ia, cfg)
-        Modais._aba_voz(aba_voz, cfg)
-        Modais._aba_contexto(aba_ctx, cfg)
-        Modais._aba_atalhos(aba_atalhos)
-        Modais._aba_sobre(aba_sobre, cfg)
+        Modais._aba_aparencia(paginas["Aparência"], cfg, ao_mudar_tema)
+        salvar_ia = Modais._aba_ia(paginas["Assistente de IA"], cfg)
+        Modais._aba_voz(paginas["Voz"], cfg)
+        Modais._aba_contexto(paginas["Contexto"], cfg, pai)
+        Modais._aba_atalhos(paginas["Atalhos"])
+        Modais._aba_sobre(paginas["Sobre"], cfg)
+        if aba in paginas:
+            abas.set(aba)
+
+        def fechar(_=None):
+            # Chave colada e janela fechada com Esc ou X: antes a chave
+            # sumia sem aviso, porque so o botao "Salvar" gravava.
+            try:
+                salvar_ia(silencioso=True)
+            except Exception as erro:
+                print(f"[Config] Falha ao salvar a IA ao fechar: {erro}")
+            C.fechar_modal(modal)
+
+        modal.bind("<Escape>", fechar)
+        modal.protocol("WM_DELETE_WINDOW", fechar)
         return modal
+
+    @staticmethod
+    def _aba_aparencia(pai, cfg, ao_mudar_tema):
+        """Tema na propria biblioteca. Antes so o leitor trocava o tema: quem
+        acabou de instalar nao conseguia sair do escuro antes de abrir um
+        livro."""
+        from configuracoes import TEMA_PERSONALIZADO, TEMAS
+
+        area = C.rolavel(pai, "superficie")
+        area.pack(fill="both", expand=True)
+        C.rotulo(area, "Tema", 13, "bold").pack(fill="x", pady=(ESP["sm"], ESP["xs"]))
+        C.rotulo(area, "Vale para a biblioteca e para a leitura. No leitor, Ctrl+P "
+                       "ajusta também a tipografia de cada livro.",
+                 11, "normal", "texto_suave", wraplength=520, justify="left").pack(
+            fill="x", pady=(0, ESP["md"]))
+
+        grade = C.quadro(area, "transparent")
+        grade.pack(fill="x")
+        grade.grid_columnconfigure((0, 1), weight=1)
+        botoes = {}
+
+        def marcar():
+            atual = cfg.obter("tema", "Escuro")
+            for nome, botao in botoes.items():
+                try:
+                    botao.configure(border_width=3 if nome == atual else 1,
+                                    border_color=T.destaque if nome == atual else T.borda)
+                except Exception:
+                    pass
+
+        def escolher(nome):
+            if ao_mudar_tema is None:
+                cfg.definir("tema", nome)
+            else:
+                ao_mudar_tema(nome)
+            marcar()
+
+        for indice, (nome, cores) in enumerate(TEMAS.items()):
+            botao = ctk.CTkButton(
+                grade, text=nome, height=52, corner_radius=RAIO["sm"],
+                fg_color=cores["papel"], hover_color=cores["superficie_alt"],
+                text_color=cores["papel_texto"], border_width=1, border_color=T.borda,
+                font=C.fonte(13, "bold"), command=lambda n=nome: escolher(n))
+            botao.grid(row=indice // 2, column=indice % 2, sticky="ew", padx=3, pady=3)
+            botoes[nome] = botao
+        marcar()
+
+        def personalizar():
+            from configuracoes import T as tema_ativo
+            base = (tema_ativo.papel, tema_ativo.papel_texto, tema_ativo.destaque)
+
+            def aplicar():
+                escolher(TEMA_PERSONALIZADO)
+
+            Modais.abrir_tema_personalizado(pai, cfg, aplicar, base=base)
+
+        C.botao(area, "Personalizar cores…", personalizar, largura=200,
+                variante="secundario").pack(anchor="w", pady=(ESP["md"], 0))
+        C.rotulo(area, "Parte do tema atual e deriva barras, bordas, grifo e "
+                       "realce de código das três cores escolhidas.",
+                 10, "normal", "texto_suave", wraplength=520, justify="left").pack(
+            fill="x", pady=(ESP["xs"], 0))
 
     @staticmethod
     def _aba_ia(pai, cfg):
@@ -603,8 +720,8 @@ class Modais:
             fill="x", pady=(ESP["sm"], ESP["xs"]))
         C.rotulo(area,
                  "Ele tenta na ordem: chaves de API preenchidas → IA local → modo "
-                 "offline. Se um falhar, cai automaticamente para o proximo, entao o "
-                 "botao Processar nunca fica sem resposta.",
+                 "offline. Se um falhar, cai automaticamente para o próximo, então o "
+                 "botão Processar nunca fica sem resposta.",
                  11, "normal", "texto_suave", wraplength=520, justify="left").pack(
             fill="x", pady=(0, ESP["md"]))
 
@@ -616,9 +733,9 @@ class Modais:
         # motivos legitimos para preferir, e a escolha e de quem le.
         C.rotulo(area, "Quem responde primeiro", 13, "bold").pack(
             fill="x", pady=(ESP["lg"], ESP["xs"]))
-        preferencias = ["IA local (nao envia nada para fora)",
+        preferencias = ["IA local (não envia nada para fora)",
                         "Claude", "OpenAI", "Gemini"]
-        chaves = {"IA local (nao envia nada para fora)": "Local",
+        chaves = {"IA local (não envia nada para fora)": "Local",
                   "Claude": "Claude", "OpenAI": "OpenAI", "Gemini": "Gemini"}
         inverso = {v: k for k, v in chaves.items()}
         atual = cfg.obter_provedor()
@@ -627,23 +744,23 @@ class Modais:
                   valor=inverso.get(atual, preferencias[0])).pack(fill="x")
         C.rotulo(area,
                  "Os outros continuam na fila como reserva: se o primeiro falhar, "
-                 "o proximo assume sozinho.",
+                 "o próximo assume sozinho.",
                  9, "normal", "texto_suave", wraplength=520, justify="left").pack(
             fill="x", pady=(2, 0))
 
         C.rotulo(area, "Chaves de API (opcional)", 13, "bold").pack(
             fill="x", pady=(ESP["lg"], ESP["xs"]))
         C.rotulo(area,
-                 "So preencha se quiser respostas de um modelo grande, na nuvem. "
-                 "A IA local acima ja responde sem chave e sem enviar nada.",
+                 "Só preencha se quiser respostas de um modelo grande, na nuvem. "
+                 "A IA local acima já responde sem chave e sem enviar nada.",
                  10, "normal", "texto_suave", wraplength=520, justify="left").pack(
             fill="x", pady=(0, ESP["sm"]))
 
         entradas = {}
         modelos_escolhidos = {}
         provedores = [
-            ("Claude", "Anthropic — cole a chave que comeca com sk-ant-"),
-            ("OpenAI", "Chave da OpenAI, comeca com sk-"),
+            ("Claude", "Anthropic — cole a chave que começa com sk-ant-"),
+            ("OpenAI", "Chave da OpenAI, começa com sk-"),
             ("Gemini", "Chave do Google AI Studio"),
         ]
         for nome, dica in provedores:
@@ -652,7 +769,7 @@ class Modais:
             linha = C.quadro(bloco, "transparent")
             linha.pack(fill="x", padx=ESP["md"], pady=ESP["sm"])
             C.rotulo(linha, nome, 12, "bold", ancora="w", width=70).pack(side="left")
-            entrada = C.campo(linha, "Nao configurado", largura=330, show="*")
+            entrada = C.campo(linha, "Não configurado", largura=330, show="*")
             entrada.insert(0, cfg.obter_chave(nome))
             entrada.pack(side="left", padx=ESP["sm"])
 
@@ -669,12 +786,19 @@ class Modais:
         status = C.rotulo(area, "", 10, "normal", "texto_suave")
         status.pack(fill="x", pady=ESP["sm"])
 
-        def salvar():
+        def salvar(silencioso=False):
             for nome, entrada in entradas.items():
-                cfg.definir_chave(nome, entrada.get().strip())
+                if not C._existe(entrada):
+                    return
+                valor = entrada.get().strip()
+                # So grava o que mudou: fechar a janela nao reescreve (nem
+                # recifra) chaves que ninguem tocou.
+                if valor != (cfg.obter_chave(nome) or ""):
+                    cfg.definir_chave(nome, valor)
             for nome, obter in modelos_escolhidos.items():
                 cfg.definir(f"modelo_{nome}", obter())
-            status.configure(text="Preferencias salvas.", text_color=T.sucesso)
+            if not silencioso:
+                status.configure(text="Preferências salvas.", text_color=T.sucesso)
 
         def testar():
             from ia.manager import AIManager
@@ -689,7 +813,7 @@ class Modais:
                 try:
                     texto = f"Ordem ativa: {gerente.descrever_fila()}"
                 except Exception as erro:
-                    texto = f"Falha ao testar: {erro}"
+                    texto = f"Falha ao testar: {C.mensagem_erro(erro)}"
 
                 def mostrar():
                     try:
@@ -697,10 +821,7 @@ class Modais:
                             status.configure(text=texto, text_color=T.texto)
                     except Exception:
                         pass
-                try:
-                    pai.after(0, mostrar)
-                except Exception:
-                    pass
+                C.na_ui(mostrar, pai)
             threading.Thread(target=trabalhador, daemon=True).start()
 
         acoes = C.quadro(area, "transparent")
@@ -708,6 +829,9 @@ class Modais:
         C.botao(acoes, "Salvar", salvar, largura=130).pack(side="right")
         C.botao(acoes, "Testar provedores", testar, largura=160,
                 variante="secundario").pack(side="right", padx=ESP["sm"])
+        C.rotulo(area, "Fechar esta janela também salva as chaves.", 10, "normal",
+                 "texto_suave").pack(fill="x")
+        return salvar
 
     @staticmethod
     def _seletor_de_modelo(bloco, cfg, provedor, modelos_escolhidos):
@@ -802,22 +926,22 @@ class Modais:
                 return
             if livre < preciso:
                 aviso_ram.configure(
-                    text=f"Atencao: este modelo precisa de ~{preciso} MB e ha "
+                    text=f"Atenção: este modelo precisa de ~{preciso} MB e há "
                          f"{livre} MB livres agora. Ele vai usar disco como "
-                         "memoria e responder bem mais devagar.",
+                         "memória e responder bem mais devagar.",
                     text_color=T.perigo)
             else:
                 aviso_ram.configure(
-                    text=f"Cabe: precisa de ~{preciso} MB e ha {livre} MB livres.",
+                    text=f"Cabe: precisa de ~{preciso} MB e há {livre} MB livres.",
                     text_color=T.texto_suave)
 
         C.seletor(caixa, list(rotulos), ao_trocar, largura=380,
                   valor=atual).pack(fill="x", padx=ESP["md"], pady=(ESP["xs"], 2))
         aviso_ram.pack(fill="x", padx=ESP["md"])
         C.rotulo(caixa,
-                 "Como a resposta e escrita a partir dos trechos que o indice "
-                 "ja encontrou, o modelo maior melhora principalmente a redacao "
-                 "e o modo de conhecimento geral — nao a busca no livro.",
+                 "Como a resposta é escrita a partir dos trechos que o índice "
+                 "já encontrou, o modelo maior melhora principalmente a redação "
+                 "e o modo de conhecimento geral — não a busca no livro.",
                  9, "normal", "texto_suave", wraplength=470,
                  justify="left").pack(fill="x", padx=ESP["md"], pady=(2, 0))
 
@@ -845,8 +969,7 @@ class Modais:
                     achado = local.descobrir(incluir_proprio=False)
                 except Exception:
                     achado = None
-                if vivo():
-                    area.after(0, lambda: pintar(achado))
+                C.na_ui(lambda: pintar(achado), area)
 
             threading.Thread(target=trabalhador, daemon=True).start()
 
@@ -856,7 +979,7 @@ class Modais:
             if achado:
                 rotulo, _url, _dialeto, modelo = achado
                 estado.configure(
-                    text=f"Usando o {rotulo} que ja esta aberto nesta maquina, "
+                    text=f"Usando o {rotulo} que já está aberto nesta máquina, "
                          f"com o modelo mais leve que ele tem ({modelo}). "
                          f"Nada a instalar.",
                     text_color=T.sucesso)
@@ -871,7 +994,7 @@ class Modais:
                 botao_remover.pack(side="left")
             else:
                 estado.configure(
-                    text="Nenhum modelo local nesta maquina. Um clique baixa o "
+                    text="Nenhum modelo local nesta máquina. Um clique baixa o "
                          f"motor e um modelo (~{local.modelo_atual()['mb'] + 18} MB, "
                          "uma vez). Depois disso o assistente funciona offline, "
                          "sem chave e sem mandar seu livro para lugar nenhum.",
@@ -886,17 +1009,16 @@ class Modais:
             barra.set(0)
 
             def progresso(fracao, mensagem):
-                if not vivo():
-                    return
-                area.after(0, lambda: (barra.set(fracao),
-                                       estado.configure(text=mensagem,
-                                                        text_color=T.texto_suave)))
+                def aplicar():
+                    if vivo():
+                        barra.set(fracao)
+                        estado.configure(text=mensagem, text_color=T.texto_suave)
+                C.na_ui(aplicar, area)
 
             def terminou(ok, mensagem):
-                if not vivo():
-                    return
-
                 def aplicar():
+                    if not vivo():
+                        return
                     barra.pack_forget()
                     estado.configure(text=mensagem,
                                      text_color=T.sucesso if ok else T.perigo)
@@ -906,21 +1028,32 @@ class Modais:
                     else:
                         botao.configure(state="normal", text="Tentar de novo")
 
-                area.after(0, aplicar)
+                C.na_ui(aplicar, area)
 
             local.instalar(ao_progredir=progresso, ao_terminar=terminou)
 
         def remover():
-            local.desinstalar()
-            botao_remover.pack_forget()
-            mostrar_estado()
+            def confirmar():
+                local.desinstalar()
+                if vivo():
+                    botao_remover.pack_forget()
+                    mostrar_estado()
+
+            # Sao centenas de MB que levaram minutos para baixar: um clique
+            # distraido nao pode apagar isso sem perguntar.
+            Modais.confirmar(
+                area, "Remover a IA local",
+                f"O motor e o modelo ({local.modelo_atual()['nome']}) serão apagados "
+                "deste computador. Para usar de novo, será preciso baixar tudo "
+                "outra vez.",
+                texto_ok="Remover", perigo=True, ao_confirmar=confirmar)
 
         botao_remover.configure(command=remover)
         pintar_ram()
         mostrar_estado()
 
     @staticmethod
-    def _aba_contexto(pai, cfg):
+    def _aba_contexto(pai, cfg, dona=None):
         """Motor de contexto: adapta a leitura ao programa que voce usa ao lado.
 
         A tela e explicita sobre o que e lido e sobre o que NAO sai da
@@ -932,19 +1065,19 @@ class Modais:
         area = C.rolavel(pai, "superficie")
         area.pack(fill="both", expand=True)
 
-        C.rotulo(area, "Adaptar ao que voce usa ao lado", 13, "bold").pack(
+        C.rotulo(area, "Adaptar ao que você usa ao lado", 13, "bold").pack(
             fill="x", pady=(ESP["sm"], ESP["xs"]))
         C.rotulo(area,
-                 "Com isto ligado, o Lumina observa qual programa esta em primeiro "
+                 "Com isto ligado, o Lumina observa qual programa está em primeiro "
                  "plano e sugere o modo de leitura combinando. Abriu o VS Code com "
-                 "um arquivo .py? Ele sugere modo Programacao. Abriu o Word? Sugere "
-                 "Prosa. A sugestao aparece numa faixa: nada muda sem voce aceitar.",
+                 "um arquivo .py? Ele sugere modo Programação. Abriu o Word? Sugere "
+                 "Prosa. A sugestão aparece numa faixa: nada muda sem você aceitar.",
                  11, "normal", "texto_suave", wraplength=500,
                  justify="left").pack(fill="x")
 
         variavel = ctk.StringVar(value="1" if cfg.obter_bool("contexto_ativo", False) else "0")
         chave = ctk.CTkSwitch(
-            area, text="Ativar deteccao de contexto", variable=variavel,
+            area, text="Ativar detecção de contexto", variable=variavel,
             onvalue="1", offvalue="0",
             command=lambda: cfg.definir("contexto_ativo", variavel.get()),
             font=ctk.CTkFont(FONTE_UI, 12, "bold"), text_color=T.texto,
@@ -958,12 +1091,12 @@ class Modais:
         # CONTEUDO de janelas alheias e outra categoria de permissao. Quem
         # aceita "olhe qual programa esta aberto" nao aceitou, com isso,
         # "leia o que esta escrito nele".
-        C.rotulo(area, "Ler o conteudo da janela ao lado", 12, "bold").pack(
+        C.rotulo(area, "Ler o conteúdo da janela ao lado", 12, "bold").pack(
             fill="x", pady=(ESP["md"], 2))
         C.rotulo(area,
                  "O nome do programa diz pouco: o navegador serve tanto para um "
-                 "video de calculo quanto para um tutorial de Python. Com isto "
-                 "ligado, o Lumina le o TEXTO da janela ao lado e acerta o "
+                 "vídeo de cálculo quanto para um tutorial de Python. Com isto "
+                 "ligado, o Lumina lê o TEXTO da janela ao lado e acerta o "
                  "assunto — 5 de 6 nos testes, contra 2 de 6 adivinhando pelo "
                  "nome do programa.",
                  10, "normal", "texto_suave", wraplength=500,
@@ -983,19 +1116,19 @@ class Modais:
 
         caixa = C.quadro(area, "superficie_alt", raio=RAIO["sm"])
         caixa.pack(fill="x")
-        C.rotulo(caixa, "O que e lido, e o que nao acontece", 11, "bold").pack(
+        C.rotulo(caixa, "O que é lido, e o que não acontece", 11, "bold").pack(
             fill="x", padx=ESP["md"], pady=(ESP["sm"], ESP["xs"]))
         for linha in (
-            "Lido: nome do executavel ao lado e o titulo da janela.",
-            "Com a segunda opcao ligada, tambem o texto visivel daquela janela.",
-            "O texto vem da arvore de acessibilidade do Windows — a mesma dos "
-            "leitores de tela. Nenhuma imagem da tela e capturada, nao ha OCR.",
-            "Nada e enviado para servidor nenhum: a analise e local e feita por "
+            "Lido: nome do executável ao lado e o título da janela.",
+            "Com a segunda opção ligada, também o texto visível daquela janela.",
+            "O texto vem da árvore de acessibilidade do Windows — a mesma dos "
+            "leitores de tela. Nenhuma imagem da tela é capturada, não há OCR.",
+            "Nada é enviado para servidor nenhum: a análise é local e feita por "
             "regras, em menos de um milissegundo.",
-            "O texto lido NAO e gravado em disco — vive em memoria por 45 "
-            "segundos e e descartado.",
-            "O unico registro guardado e um contador de quais modos voce confirmou.",
-            "Desligando, a leitura para na hora e nada mais e observado.",
+            "O texto lido NÃO é gravado em disco — vive em memória por 45 "
+            "segundos e é descartado.",
+            "O único registro guardado é um contador de quais modos você confirmou.",
+            "Desligando, a leitura para na hora e nada mais é observado.",
         ):
             C.rotulo(caixa, "•  " + linha, 10, "normal", "texto_suave",
                      wraplength=470, justify="left").pack(fill="x", padx=ESP["md"])
@@ -1006,20 +1139,35 @@ class Modais:
         estado.pack(fill="x", pady=ESP["md"])
 
         def ver_agora():
-            janela = ctx.janela_em_primeiro_plano()
+            # A janela AO LADO do Lumina, como o leitor faz: no clique, quem
+            # esta em primeiro plano e esta propria janela de Configuracoes,
+            # e o teste sempre "detectava" o Lumina.
+            retangulo = None
+            try:
+                raiz = (dona or pai).winfo_toplevel()
+                retangulo = (raiz.winfo_rootx(), raiz.winfo_rooty(),
+                             raiz.winfo_rootx() + raiz.winfo_width(),
+                             raiz.winfo_rooty() + raiz.winfo_height())
+            except Exception:
+                pass
+            try:
+                janela, _ = ctx.janela_ao_lado(retangulo)
+            except Exception:
+                janela = None
             if not janela:
-                estado.configure(text="Nao consegui ler a janela ativa neste sistema.")
+                estado.configure(text="Nenhuma janela ao lado do Lumina agora. Abra um "
+                                      "programa ao lado (tela dividida) e tente de novo.")
                 return
             sugestao = ctx.analisar(janela, memoria=ctx.Memoria(cfg))
             estado.configure(
-                text=f"Janela ativa: {janela.processo or '?'}\n"
-                     f"Titulo: {janela.titulo[:70]}\n"
+                text=f"Janela ao lado: {janela.processo or '?'}\n"
+                     f"Título: {janela.titulo[:70]}\n"
                      f"Sugeriria: {sugestao.render or 'nada'} "
                      f"({int(sugestao.confianca * 100)}%) — {sugestao.motivo or 'sem pistas'}")
 
         def esquecer():
             ctx.Memoria(cfg).esquecer_tudo()
-            estado.configure(text="Preferencias aprendidas apagadas.")
+            estado.configure(text="Preferências aprendidas apagadas.")
 
         acoes = C.quadro(area, "transparent")
         acoes.pack(fill="x")
@@ -1041,18 +1189,46 @@ class Modais:
         area = C.rolavel(pai, "superficie")
         area.pack(fill="both", expand=True)
         narrador = Narrador()
+        carregando = C.rotulo(area, "Procurando as vozes instaladas…", 11, "normal",
+                              "texto_suave")
+        carregando.pack(fill="x", pady=ESP["lg"])
 
-        if not narrador.disponivel():
-            C.rotulo(area, "Este sistema nao tem sintese de voz instalada.",
+        # A lista de vozes vem de um PowerShell (meio segundo a varios): na
+        # thread do Tk, abrir Configuracoes logo depois de iniciar o programa
+        # congelava a janela. A aba se monta quando a resposta chega.
+        def trabalhador():
+            vozes = []
+            if os.name == "nt":
+                try:
+                    vozes = narrador.vozes() or []
+                except Exception:
+                    vozes = []
+
+            def montar():
+                if not C._existe(area):
+                    return
+                carregando.destroy()
+                Modais._montar_aba_voz(area, cfg, narrador, vozes)
+            C.na_ui(montar, area)
+
+        threading.Thread(target=trabalhador, daemon=True).start()
+
+    @staticmethod
+    def _montar_aba_voz(area, cfg, narrador, vozes):
+        if not vozes:
+            C.rotulo(area, "Este sistema não tem síntese de voz instalada.",
                      12, "bold", "perigo").pack(fill="x", pady=ESP["lg"])
+            C.rotulo(area, "No Windows: Configurações › Hora e idioma › Fala › "
+                           "Adicionar vozes (escolha uma voz em português).",
+                     11, "normal", "texto_suave", wraplength=500,
+                     justify="left").pack(fill="x")
             return
 
         C.rotulo(area, "Voz", 13, "bold").pack(fill="x", pady=(ESP["sm"], ESP["xs"]))
-        vozes = narrador.vozes() or []
-        opcoes = ["Automatica (prefere portugues)"] + vozes
+        opcoes = ["Automática (prefere português)"] + vozes
         atual = cfg.obter("voz_nome", "")
         C.seletor(area, opcoes,
-                  lambda v: cfg.definir("voz_nome", "" if v.startswith("Automatica") else v),
+                  lambda v: cfg.definir("voz_nome", "" if v.startswith("Automática") else v),
                   largura=380,
                   valor=atual if atual in vozes else opcoes[0]).pack(fill="x")
 
@@ -1068,6 +1244,10 @@ class Modais:
                          wraplength=470, justify="left").pack(fill="x")
 
             def mudou(v):
+                # O slider chama a cada pixel arrastado, mesmo sem mudar o
+                # valor: so grava quando o numero muda de fato.
+                if int(v) == cfg.obter_int(chave, padrao):
+                    return
                 cfg.definir(chave, int(v))
                 valor.configure(text=f"{int(v)}{sufixo}")
 
@@ -1081,13 +1261,19 @@ class Modais:
                                progress_color="destaque", fg_color="superficie_alt")
             controle_slider.set(cfg.obter_int(chave, padrao))
             controle_slider.pack(fill="x")
+            # Rolar a aba com a roda passando pelo slider mudava o volume
+            # sem querer (e travava a rolagem).
+            try:
+                controle_slider._canvas.unbind("<MouseWheel>")
+            except Exception:
+                pass
 
         controle("Volume", "voz_volume", 20, 200, 160, "%",
-                 "Acima de 100% o audio e normalizado e amplificado. Custa alguns "
-                 "segundos de preparo antes de comecar a falar.")
+                 "Acima de 100% o áudio é normalizado e amplificado. Custa alguns "
+                 "segundos de preparo antes de começar a falar.")
         controle("Velocidade", "voz_velocidade", -10, 10, 0)
         controle("Tom", "voz_tom", -10, 10, 0, "", "Em semitons. Mexer no tom "
-                 "tambem usa o modo amplificado.")
+                 "também usa o modo amplificado.")
 
         estado = C.rotulo(area, "", 10, "normal", "texto_suave")
         estado.pack(fill="x", pady=(ESP["md"], 0))
@@ -1100,7 +1286,7 @@ class Modais:
             nome = cfg.obter("voz_nome", "") or None
             if volume > 100 or tom:
                 # A sintese roda em outra thread; a janela continua respondendo.
-                estado.configure(text="Preparando o audio…")
+                estado.configure(text="Preparando o áudio…")
                 narrador.falar_alto(frase, voz=nome, velocidade=velocidade,
                                     ganho=volume / 100.0, tom=tom)
             else:
@@ -1114,53 +1300,84 @@ class Modais:
         C.botao(acoes, "Testar voz", testar, largura=130).pack(side="right",
                                                                padx=ESP["sm"])
 
+    # Fonte unica da lista de atalhos (a aba e o F1 leem daqui). Os nomes
+    # dos modos vem de configuracoes: a lista antiga falava em "modo Livre"
+    # e "4 modos" depois de o modo ter sido renomeado e ganhado um quinto.
     @staticmethod
-    def _aba_atalhos(pai):
-        area = C.rolavel(pai, "superficie")
-        area.pack(fill="both", expand=True)
-
-        grupos = [
+    def grupos_de_atalhos():
+        from configuracoes import MODO_LIVRE, MODOS_VIRADA
+        return [
             ("Leitura", [
-                ("→ / Espaco", "Avancar (rola e vira a pagina no fim)"),
-                ("← / Shift+Espaco", "Voltar"),
-                ("Home / End", "Primeira / ultima pagina"),
-                ("Ctrl+G", "Ir para uma pagina pelo numero"),
-                ("Alt+← / Alt+→", "Voltar / refazer o ultimo salto (sumario, busca…)"),
-                ("Roda do mouse", "Rola; no modo Livre vira no fim da pagina"),
-                ("Ctrl+Espaco", "Iniciar/pausar a rolagem automatica"),
-                ("Ctrl + / Ctrl -", "Aumentar / diminuir a fonte"),
-                ("Ctrl+P", "Escolher COMO virar a pagina (4 modos)"),
+                ("→ / Espaço", "Avançar (rola e vira a página no fim)"),
+                ("← / Shift+Espaço", "Voltar"),
+                ("PageDown / PageUp", "Uma tela para baixo / para cima"),
+                ("Home / End", "Primeira / última página"),
+                ("Ctrl+G", "Ir para uma página pelo número"),
+                ("Alt+← / Alt+→", "Voltar / refazer o último salto (sumário, busca…)"),
+                ("Roda do mouse", f"Rola; em “{MODO_LIVRE}” emenda uma página na outra"),
+                ("Ctrl+Espaço", "Iniciar/pausar a rolagem automática"),
+                ("Ctrl + / Ctrl −", "Aumentar / diminuir a fonte"),
+                ("Ctrl+0", "Fonte no tamanho padrão"),
+                ("Ctrl+roda", "Aumentar / diminuir a fonte com o mouse"),
+                ("Ctrl+P", f"Aparência, tipografia e como virar a página "
+                           f"({len(MODOS_VIRADA)} modos)"),
+            ]),
+            ("Estudo", [
+                ("Ctrl+F", "Buscar no livro inteiro"),
+                ("F3 / Shift+F3", "Próximo / anterior resultado da busca"),
+                ("Ctrl+B", "Sumário, marcadores e notas"),
+                ("Ctrl+H", "Grifar a seleção"),
+                ("Ctrl+N", "Anotar a página"),
+                ("Ctrl+D", "Marcar a página"),
+                ("Ctrl+R", "Revisão dos grifos e estatísticas de leitura"),
+                ("Ctrl+E", "Exportar grifos, notas e marcadores (Markdown)"),
+                ("Ctrl+L", "Ler a página em voz alta"),
+                ("Ctrl+I", "Assistente de estudo"),
+            ]),
+            ("Livros técnicos", [
+                ("Ctrl+Shift+C", "Copiar o código da página"),
+                ("Ctrl+Shift+L", "Numerar as linhas de código"),
+                ("Ctrl+Shift+A", "Recolher/expandir os artigos (leis)"),
+                ("Ctrl+Shift+Q", "Quadro a quadro (HQ / mangá)"),
+            ]),
+            ("Biblioteca", [
+                ("Ctrl+O", "Adicionar livros"),
+                ("Ctrl+F", "Filtrar a estante  ·  Enter abre o primeiro"),
+                ("Esc", "Limpar o filtro / a seleção"),
+                ("Ctrl+clique", "Selecionar vários  ·  Shift+clique, um intervalo"),
+                ("Ctrl+A", "Selecionar todos os livros visíveis"),
+                ("Delete", "Remover os selecionados (pede confirmação)"),
             ]),
             ("Janela e tela dividida", [
                 ("Ctrl+T", "Manter sobre as outras janelas"),
                 ("Ctrl+Shift+←/→", "Encaixar em metade da tela"),
                 ("Ctrl+Shift+↑", "Maximizar  ·  Ctrl+Shift+↓ restaurar"),
-                ("Alt+C", "Modo coluna (faixa estreita a direita)"),
+                ("Alt+C", "Modo coluna (faixa estreita à direita)"),
                 ("Ctrl+[ / Ctrl+]", "Menos / mais opacidade"),
                 ("F11", "Modo foco  ·  Esc sai"),
-            ]),
-            ("Estudo", [
-                ("Ctrl+F", "Buscar no livro inteiro  ·  F3 proximo"),
-                ("Ctrl+B", "Sumario, marcadores e notas"),
-                ("Ctrl+H", "Grifar a selecao"),
-                ("Ctrl+N", "Anotar a pagina"),
-                ("Ctrl+D", "Marcar a pagina"),
-                ("Ctrl+E", "Exportar grifos, notas e marcadores (Markdown)"),
-                ("Ctrl+L", "Ler a pagina em voz alta"),
-                ("Ctrl+I", "Assistente de estudo"),
-                ("Ctrl+P", "Aparencia e tipografia"),
+                ("F1", "Esta lista de atalhos"),
+                ("Ctrl+Q", "Fechar o Lumina"),
             ]),
         ]
 
-        for titulo, itens in grupos:
+    @staticmethod
+    def _aba_atalhos(pai):
+        area = C.rolavel(pai, "superficie")
+        area.pack(fill="both", expand=True)
+
+        for titulo, itens in Modais.grupos_de_atalhos():
             C.rotulo(area, titulo, 12, "bold").pack(fill="x", pady=(ESP["md"], ESP["xs"]))
             for atalho, descricao in itens:
                 linha = C.quadro(area, "superficie_alt", raio=RAIO["sm"])
                 linha.pack(fill="x", pady=1)
-                C.rotulo(linha, atalho, 11, "bold", "destaque", width=150).pack(
-                    side="left", padx=ESP["md"], pady=6)
-                C.rotulo(linha, descricao, 11, "normal", "texto_suave").pack(
-                    side="left", padx=(0, ESP["md"]))
+                linha.grid_columnconfigure(1, weight=1)
+                # Atalho em "texto" (e nao no violeta do destaque): sobre
+                # superficie_alt o destaque ficava abaixo de 4,5:1.
+                C.rotulo(linha, atalho, 11, "bold", "texto", width=150).grid(
+                    row=0, column=0, sticky="w", padx=ESP["md"], pady=6)
+                C.rotulo(linha, descricao, 11, "normal", "texto_suave", wraplength=380,
+                         justify="left").grid(row=0, column=1, sticky="w",
+                                              padx=(0, ESP["md"]))
 
     @staticmethod
     def _aba_sobre(pai, cfg=None):
@@ -1188,10 +1405,10 @@ class Modais:
                 rotulo_logo.image = ctk_img
                 rotulo_logo.pack(pady=(ESP["xxl"], ESP["md"]))
             C.rotulo(area, APP_NOME, 20, "bold", ancora="center").pack()
-        C.rotulo(area, f"Versao {APP_VERSAO}", 11, "normal", "texto_suave",
+        C.rotulo(area, f"Versão {APP_VERSAO}", 11, "normal", "texto_suave",
                  ancora="center").pack(pady=(2, ESP["lg"]))
         C.rotulo(area,
-                 "Converte PDF e EPUB em livro refluido para leitura confortavel em tela\n"
+                 "Converte PDF e EPUB em livro refluído para leitura confortável em tela\n"
                  "dividida, ao lado das suas outras janelas de trabalho.",
                  12, "normal", "texto_suave", ancora="center", justify="center").pack()
 
@@ -1212,7 +1429,7 @@ class Modais:
             from services import atualizacao as at
             variavel = ctk.StringVar(value="1" if cfg.obter_bool(at.CHAVE_ATIVA, True) else "0")
             chave = ctk.CTkSwitch(
-                caixa, text="Verificar atualizacoes automaticamente", variable=variavel,
+                caixa, text="Verificar atualizações automaticamente", variable=variavel,
                 onvalue="1", offvalue="0",
                 command=lambda: cfg.definir(at.CHAVE_ATIVA, variavel.get()),
                 font=ctk.CTkFont(FONTE_UI, 12, "bold"), text_color=T.texto,
@@ -1221,8 +1438,8 @@ class Modais:
             C.registrar_estilo(chave, text_color="texto", progress_color="destaque",
                                button_color="superficie", fg_color="superficie")
             chave.pack(fill="x", padx=ESP["md"], pady=(ESP["sm"], 2))
-            C.rotulo(caixa, "Uma consulta anonima por dia a pagina de Releases do GitHub. "
-                            "Nada e instalado sem voce clicar em Atualizar.",
+            C.rotulo(caixa, "Uma consulta anônima por dia à página de Releases do GitHub. "
+                            "Nada é instalado sem você clicar em Atualizar.",
                      10, "normal", "texto_suave", wraplength=480,
                      justify="left").pack(fill="x", padx=ESP["md"])
 
@@ -1255,23 +1472,22 @@ class Modais:
                         return
                     botao.configure(state="normal")
                     if erro is not None:
-                        mostrar(f"Nao foi possivel consultar: {erro}", "perigo")
+                        mostrar(f"Não foi possível consultar: {C.mensagem_erro(erro)}",
+                                "perigo")
                     elif novidade is None:
-                        mostrar(f"Voce ja esta na versao mais recente ({APP_VERSAO}).", "sucesso")
+                        mostrar(f"Você já está na versão mais recente ({APP_VERSAO}).", "sucesso")
                     else:
                         achada["novidade"] = novidade
                         if novidade.pode_instalar:
-                            mostrar(f"Versao {novidade.versao} disponivel.", "destaque")
+                            mostrar(f"Versão {novidade.versao} disponível.", "destaque")
                             botao.configure(text="Atualizar agora", command=atualizar)
                         else:
-                            mostrar(f"Versao {novidade.versao} disponivel. Rodando do "
-                                    "codigo-fonte: atualize com git pull.", "destaque")
-                            botao.configure(text="Abrir pagina da versao", command=atualizar)
+                            mostrar(f"Versão {novidade.versao} disponível. Rodando do "
+                                    "código-fonte: atualize com git pull.", "destaque")
+                            botao.configure(text="Abrir página da versão", command=atualizar)
 
-                try:
-                    caixa.after(0, aplicar)
-                except Exception:
-                    pass
+                # Chega de uma thread de rede: pela fila da interface.
+                C.na_ui(aplicar, caixa)
 
             if cfg is not None:
                 at.registrar_verificacao(cfg)
@@ -1294,7 +1510,7 @@ class Modais:
 
             Modais.iniciar_atualizacao(caixa, achada["novidade"], progresso, falhou)
 
-        botao = C.botao(linha, "Procurar atualizacoes", procurar, largura=190,
+        botao = C.botao(linha, "Procurar atualizações", procurar, largura=190,
                         variante="secundario")
         botao.pack(side="left")
 
@@ -1313,10 +1529,8 @@ class Modais:
         raiz = widget._root()
 
         def na_interface(funcao):
-            try:
-                raiz.after(0, funcao)
-            except Exception:
-                pass
+            # Progresso e termino chegam da thread de download.
+            C.na_ui(funcao, raiz)
 
         def progresso(fracao, texto):
             na_interface(lambda: ao_progredir(fracao, texto))
@@ -1345,7 +1559,7 @@ class Modais:
         """
         faixa = C.quadro(raiz, "superficie_alt", raio=RAIO["pill"],
                          border_width=1, border_color=T.borda)
-        texto = C.rotulo(faixa, f"{APP_NOME} {novidade.versao} disponivel", 12, "bold")
+        texto = C.rotulo(faixa, f"{APP_NOME} {novidade.versao} disponível", 12, "bold")
         texto.pack(side="left", padx=(ESP["lg"], ESP["md"]), pady=ESP["sm"])
 
         def fechar():

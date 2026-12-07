@@ -61,7 +61,13 @@ LIMIAR_TRECHOS = 0.45
 BLOCOS_PARA_REDIGIR = 3
 BLOCOS_PARA_MOSTRAR = 4
 
-FRASE_SEM_RESPOSTA = "Nao encontrei essa informacao neste livro."
+FRASE_SEM_RESPOSTA = "Não encontrei essa informação neste livro."
+
+
+def _sem_acento(texto):
+    import unicodedata
+    decomposto = unicodedata.normalize("NFKD", texto or "")
+    return "".join(c for c in decomposto if not unicodedata.combining(c)).lower()
 
 # --------------------------------------------------------------- ROTEADOR
 # Marcas de problema tecnico concreto: erro, comando, stack trace. Nenhuma
@@ -119,7 +125,7 @@ class Resposta:
     def rotulo(self):
         return {
             LIVRO: "Resposta do livro",
-            GERAL: "Conhecimento geral da IA — nao veio do livro",
+            GERAL: "Conhecimento geral da IA — não veio do livro",
             HIBRIDO: "Livro + conhecimento geral da IA",
         }.get(self.origem, "Sem resposta")
 
@@ -210,13 +216,13 @@ def _prompt_do_livro(pergunta, blocos):
     partes = [
         "Responda a pergunta usando SOMENTE os trechos abaixo, retirados do "
         "livro que o leitor esta lendo.",
-        f'Se a resposta nao estiver nos trechos, responda exatamente: "{FRASE_SEM_RESPOSTA}"',
-        "Nao acrescente informacao que nao esteja nos trechos.",
+        f'Se a resposta não estiver nos trechos, responda exatamente: "{FRASE_SEM_RESPOSTA}"',
+        "Não acrescente informação que não esteja nos trechos.",
         "",
         "TRECHOS:",
     ]
     for bloco, _score in blocos:
-        partes.append(f"[pagina {bloco.pagina + 1}] {bloco.texto}")
+        partes.append(f"[página {bloco.pagina + 1}] {bloco.texto}")
     partes += ["", f"Pergunta: {pergunta}", "Resposta:"]
     return "\n".join(partes)
 
@@ -229,7 +235,7 @@ def _mostrar_trechos(blocos, confianca, aviso=""):
     """Resposta sem IA: os proprios trechos, que sao a fonte de qualquer jeito."""
     linhas = ["O livro toca neste assunto nestes trechos:", ""]
     for bloco, _score in blocos[:BLOCOS_PARA_MOSTRAR]:
-        rotulo = f"pagina {bloco.pagina + 1}"
+        rotulo = f"página {bloco.pagina + 1}"
         if bloco.capitulo:
             rotulo += f" · {bloco.capitulo}"
         linhas.append(f"[{rotulo}]")
@@ -374,9 +380,17 @@ def responder(pergunta, indice, gerente_ia, modo="auto", pagina_atual=None,
 
 
 def _responder_pelo_livro(pergunta, indice, gerente_ia):
+    if indice is not None and indice.concluido and not indice.pronto:
+        # Pronto e vazio: livro escaneado. "Tente em alguns segundos" aqui
+        # seria uma promessa que nunca se cumpre.
+        return Resposta(
+            texto="Este livro não tem texto embutido (parece escaneado), "
+                  "então não há índice para pesquisar. Pergunte sobre a "
+                  "página aberta, ou faça uma pergunta geral.",
+            origem="nenhum", oferecer_geral=True)
     if indice is None or not indice.pronto:
         return Resposta(
-            texto="O indice deste livro ainda esta sendo montado. "
+            texto="O índice deste livro ainda está sendo montado. "
                   "Tente de novo em alguns segundos.",
             origem="nenhum", oferecer_geral=True)
 
@@ -387,8 +401,8 @@ def _responder_pelo_livro(pergunta, indice, gerente_ia):
     if confianca < LIMIAR_TRECHOS:
         aviso = ""
         if not indice.concluido:
-            aviso = (f"O indice esta em {int(indice.progresso() * 100)}% — "
-                     "pode ser que a resposta esteja numa parte ainda nao lida.")
+            aviso = (f"O índice está em {int(indice.progresso() * 100)}% — "
+                     "pode ser que a resposta esteja numa parte ainda não lida.")
         return Resposta(
             texto=FRASE_SEM_RESPOSTA, origem="nenhum", confianca=confianca,
             aviso=aviso, oferecer_geral=True)
@@ -397,14 +411,14 @@ def _responder_pelo_livro(pergunta, indice, gerente_ia):
     if confianca < LIMIAR_REDIGIR:
         return _mostrar_trechos(
             achados, confianca,
-            aviso="Trechos mostrados como estao no livro: a busca nao teve "
+            aviso="Trechos mostrados como estão no livro: a busca não teve "
                   "certeza suficiente para deixar a IA reescrever.")
 
     # --- Faixa alta: ha material. A IA REDIGE, nao pesquisa.
     provedor = _provedor_local(gerente_ia)
     if provedor is None:
         return _mostrar_trechos(achados, confianca,
-                                aviso="Sem IA local disponivel para redigir.")
+                                aviso="Sem IA local disponível para redigir.")
 
     nome, cliente = provedor
     try:
@@ -413,10 +427,12 @@ def _responder_pelo_livro(pergunta, indice, gerente_ia):
         return _mostrar_trechos(achados, confianca,
                                 aviso=f"A IA falhou ao redigir ({erro}).")
 
-    if not bruto or FRASE_SEM_RESPOSTA.lower()[:24] in bruto.lower():
+    # Sem acento dos dois lados: o modelo pequeno as vezes devolve a frase
+    # sem acento (ou com), e as duas formas sao a mesma resposta.
+    if not bruto or _sem_acento(FRASE_SEM_RESPOSTA)[:24] in _sem_acento(bruto):
         return _mostrar_trechos(
             achados, confianca,
-            aviso="A IA nao encontrou a resposta nos trechos; eles vao crus.")
+            aviso="A IA não encontrou a resposta nos trechos; eles vão crus.")
 
     # --- Verificador: a resposta so pode citar o que estava nos trechos.
     ok, inventados = verificar(bruto, _texto_dos_trechos(achados))
@@ -424,7 +440,7 @@ def _responder_pelo_livro(pergunta, indice, gerente_ia):
         return _mostrar_trechos(
             achados, confianca,
             aviso="Resposta da IA descartada: ela citou "
-                  f"{', '.join(inventados[:3])}, que nao aparece nos trechos. "
+                  f"{', '.join(inventados[:3])}, que não aparece nos trechos. "
                   "Mostrando o texto do livro.")
 
     paginas = sorted({b.pagina for b, _s in achados})
@@ -443,15 +459,15 @@ def _responder_geral(pergunta, gerente_ia):
     ele so redige.
     """
     if gerente_ia is None:
-        return Resposta(texto="Nenhum provedor de IA disponivel.", origem="nenhum")
+        return Resposta(texto="Nenhum provedor de IA disponível.", origem="nenhum")
     try:
         texto = gerente_ia.executar_acao("Pergunta geral", "", pergunta)
     except Exception as erro:
-        return Resposta(texto=f"A IA nao conseguiu responder: {erro}",
+        return Resposta(texto=f"A IA não conseguiu responder: {erro}",
                         origem="nenhum")
     return Resposta(
         texto=texto, origem=GERAL,
-        aviso="Isto NAO veio do livro aberto. E conhecimento geral do modelo, "
+        aviso="Isto NÃO veio do livro aberto. É conhecimento geral do modelo, "
               "e modelos pequenos erram detalhes com confianca.")
 
 
@@ -468,16 +484,16 @@ def _responder_hibrido(pergunta, indice, gerente_ia):
     partes = []
     if do_livro.origem == LIVRO and do_livro.texto:
         paginas = ", ".join(str(p + 1) for p in do_livro.paginas[:4])
-        partes.append(f"NO LIVRO (paginas {paginas}):\n{do_livro.texto}")
+        partes.append(f"NO LIVRO (páginas {paginas}):\n{do_livro.texto}")
     else:
-        partes.append("NO LIVRO:\nO livro aberto nao trata desta parte.")
-    partes.append(f"\nCONHECIMENTO GERAL DA IA (nao veio do livro):\n{geral.texto}")
+        partes.append("NO LIVRO:\nO livro aberto não trata desta parte.")
+    partes.append(f"\nCONHECIMENTO GERAL DA IA (não veio do livro):\n{geral.texto}")
 
     return Resposta(
         texto="\n".join(partes), origem=HIBRIDO,
         confianca=do_livro.confianca, paginas=do_livro.paginas,
         trechos=do_livro.trechos,
-        aviso="A segunda metade nao saiu do livro; confira antes de aplicar.")
+        aviso="A segunda metade não saiu do livro; confira antes de aplicar.")
 
 
 def _provedor_local(gerente_ia):

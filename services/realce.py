@@ -165,7 +165,7 @@ NOMES = {
     "python": "Python", "javascript": "JavaScript", "typescript": "TypeScript",
     "java": "Java", "csharp": "C#", "php": "PHP", "ruby": "Ruby", "go": "Go",
     "rust": "Rust", "sql": "SQL", "html": "HTML", "css": "CSS", "json": "JSON",
-    "yaml": "YAML", "shell": "Terminal", "comum": "Codigo", "arvore": "Arquivos",
+    "yaml": "YAML", "shell": "Terminal", "comum": "Código", "arvore": "Arquivos",
 }
 
 

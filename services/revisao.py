@@ -161,7 +161,7 @@ def criar_cartao_livre(frente: str, verso: str = "", id_livro: Optional[str] = N
     """Cartao pergunta/resposta escrito pela pessoa (ou vindo dos flashcards da IA)."""
     frente = (frente or "").strip()
     if not frente:
-        raise ValueError("a frente do cartao nao pode ficar vazia")
+        raise ValueError("a frente do cartão não pode ficar vazia")
     with conexao() as conn:
         cursor = conn.execute("""
             INSERT INTO cartoes_revisao (id_livro, frente, verso, proxima_revisao, criado_em)
@@ -241,7 +241,7 @@ def registrar_resposta(id_cartao: int, nota: int, hoje=None) -> Cartao:
             "SELECT facilidade, intervalo_dias, repeticoes FROM cartoes_revisao "
             "WHERE id_cartao = ?", (int(id_cartao),)).fetchone()
         if atual is None:
-            raise ValueError(f"cartao {id_cartao} nao existe")
+            raise ValueError(f"cartão {id_cartao} não existe")
         facilidade, intervalo, repeticoes = calcular_sm2(
             atual["facilidade"], atual["intervalo_dias"], atual["repeticoes"], nota)
         conn.execute("""

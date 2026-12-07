@@ -33,6 +33,7 @@ um minuto e entraria em swap em qualquer maquina de 8 GB. Entre esperar meio
 minuto e ler o proprio livro, a pessoa le o livro.
 """
 import ctypes
+import hashlib
 import os
 import re
 import subprocess
@@ -399,44 +400,72 @@ class ServidorProprio:
 
 
 # ================================================================= INSTALACAO
-def _baixar(url, destino, ao_progredir=None, base=0.0, fatia=1.0):
+def _baixar(url, destino, ao_progredir=None, base=0.0, fatia=1.0, sha256=None):
     """Baixa com retomada: um download de 380 MB nao pode recomecar do zero.
 
     `base` e `fatia` situam este arquivo dentro do progresso total, para os
-    dois downloads virarem uma barra so na tela.
+    dois downloads virarem uma barra so na tela. O .part so e retomado se
+    veio da MESMA url: uma release nova no meio emendava bytes de dois
+    arquivos diferentes. Com `sha256`, o arquivo e conferido no fim.
     """
     parcial = destino + ".part"
+    marcador = parcial + ".url"
+    try:
+        with open(marcador, encoding="utf-8") as arquivo:
+            mesma_origem = arquivo.read().strip() == url
+    except OSError:
+        mesma_origem = False
+    if not mesma_origem and os.path.exists(parcial):
+        os.remove(parcial)
+    with open(marcador, "w", encoding="utf-8") as arquivo:
+        arquivo.write(url)
     baixado = os.path.getsize(parcial) if os.path.exists(parcial) else 0
     cabecalhos = {"Range": f"bytes={baixado}-"} if baixado else {}
 
     resposta = requests.get(url, headers=cabecalhos, stream=True, timeout=60)
-    if resposta.status_code == 416:          # ja estava completo
-        os.replace(parcial, destino)
-        return
-    if baixado and resposta.status_code != 206:
-        baixado = 0                          # servidor ignorou a retomada
-        cabecalhos = {}
-    resposta.raise_for_status()
+    # 416: o .part ja estava completo -- segue direto para a conferencia.
+    if resposta.status_code != 416:
+        if baixado and resposta.status_code != 206:
+            baixado = 0                      # servidor ignorou a retomada
+        resposta.raise_for_status()
 
-    total = int(resposta.headers.get("content-length", 0)) + baixado
-    modo = "ab" if baixado else "wb"
-    with open(parcial, modo) as arquivo:
-        for pedaco in resposta.iter_content(chunk_size=1 << 18):
-            if not pedaco:
-                continue
-            arquivo.write(pedaco)
-            baixado += len(pedaco)
-            if ao_progredir and total:
-                ao_progredir(base + fatia * baixado / total)
+        total = int(resposta.headers.get("content-length", 0)) + baixado
+        modo = "ab" if baixado else "wb"
+        with open(parcial, modo) as arquivo:
+            for pedaco in resposta.iter_content(chunk_size=1 << 18):
+                if not pedaco:
+                    continue
+                arquivo.write(pedaco)
+                baixado += len(pedaco)
+                if ao_progredir and total:
+                    ao_progredir(base + fatia * baixado / total)
+    if sha256:
+        resumo = hashlib.sha256()
+        with open(parcial, "rb") as arquivo:
+            for pedaco in iter(lambda: arquivo.read(1 << 20), b""):
+                resumo.update(pedaco)
+        if resumo.hexdigest() != sha256.lower():
+            os.remove(parcial)
+            raise IOError("o arquivo baixado não confere com o publicado (sha256)")
     os.replace(parcial, destino)
+    try:
+        os.remove(marcador)
+    except OSError:
+        pass
 
 
 def _url_do_binario():
-    dados = requests.get(URL_RELEASES, timeout=30).json()
-    for recurso in dados.get("assets", []):
+    """(url, sha256 ou None) do binario de CPU da ultima release do llama.cpp."""
+    resposta = requests.get(URL_RELEASES, timeout=30)
+    # Sem isto, o limite de consultas do GitHub (403) virava "nao achei o
+    # binario" -- mensagem que manda a pessoa procurar o problema errado.
+    resposta.raise_for_status()
+    for recurso in resposta.json().get("assets", []):
         if PADRAO_BINARIO in recurso.get("name", ""):
-            return recurso["browser_download_url"]
-    raise RuntimeError("nao achei o binario de CPU no ultimo lancamento")
+            digest = str(recurso.get("digest") or "")
+            return (recurso["browser_download_url"],
+                    digest[7:] if digest.startswith("sha256:") else None)
+    raise RuntimeError("não achei o binário de CPU no último lançamento")
 
 
 def instalar(ao_progredir=None, ao_terminar=None):
@@ -452,13 +481,19 @@ def instalar(ao_progredir=None, ao_terminar=None):
 
             if not os.path.exists(caminho_servidor()):
                 _aviso(ao_progredir, 0.0, "Baixando o motor (17 MB)…")
-                _baixar(_url_do_binario(), destino_zip,
+                url, sha256 = _url_do_binario()
+                _baixar(url, destino_zip,
                         lambda f: _aviso(ao_progredir, f * 0.05,
-                                         "Baixando o motor (17 MB)…"))
+                                         "Baixando o motor (17 MB)…"), sha256=sha256)
                 _aviso(ao_progredir, 0.05, "Descompactando o motor…")
                 os.makedirs(pasta_llama, exist_ok=True)
-                with zipfile.ZipFile(destino_zip) as pacote:
-                    pacote.extractall(pasta_llama)
+                try:
+                    with zipfile.ZipFile(destino_zip) as pacote:
+                        pacote.extractall(pasta_llama)
+                except zipfile.BadZipFile:
+                    os.remove(destino_zip)
+                    raise RuntimeError("o pacote do motor veio corrompido; "
+                                       "tente de novo")
                 _achatar(pasta_llama)
                 try:
                     os.remove(destino_zip)
@@ -476,7 +511,9 @@ def instalar(ao_progredir=None, ao_terminar=None):
             _aviso(ao_progredir, 1.0, "Pronto.")
             _fim(ao_terminar, True, "IA local instalada. Nada mais a configurar.")
         except Exception as erro:
-            _fim(ao_terminar, False, f"Nao deu para instalar: {erro}")
+            from core.erros import mensagem_amigavel
+            _fim(ao_terminar, False,
+                 f"Não deu para instalar: {mensagem_amigavel(erro)}")
 
     threading.Thread(target=trabalhador, daemon=True).start()
 

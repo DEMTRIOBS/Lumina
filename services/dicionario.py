@@ -246,20 +246,39 @@ def traduzir(texto: str, origem: str, destino: str) -> str:
         "q": texto, "langpair": f"{pares.get(origem, origem)}|{pares.get(destino, destino)}",
     }, headers=CABECALHOS, timeout=TEMPO_LIMITE)
     if resposta.status_code == 429:
-        raise RuntimeError("limite diario de traducoes gratuitas atingido")
+        raise RuntimeError("limite diário de traduções gratuitas atingido")
     resposta.raise_for_status()
     dados = resposta.json()
     traducao = html.unescape(((dados.get("responseData") or {}).get("translatedText") or "")).strip()
     status = dados.get("responseStatus")
     if dados.get("quotaFinished") or "MYMEMORY WARNING" in traducao.upper():
-        raise RuntimeError("limite diario de traducoes gratuitas atingido")
+        raise RuntimeError("limite diário de traduções gratuitas atingido")
     if str(status) != "200" or not traducao:
         detalhe = dados.get("responseDetails") or f"status {status}"
-        raise RuntimeError(f"servico de traducao recusou: {detalhe}")
+        raise RuntimeError(f"serviço de tradução recusou: {detalhe}")
     return traducao
 
 
 # ======================================================================= API
+MAX_BYTES_CONSULTA = 480       # limite do MyMemory e em BYTES (UTF-8)
+
+
+def _cortar_em_bytes(texto: str, limite: int = MAX_BYTES_CONSULTA) -> str:
+    """Corta para caber em `limite` bytes UTF-8, de preferencia entre palavras.
+
+    O corte por caracteres deixava passar 450 letras acentuadas (ate ~900
+    bytes) e o servico recusava a consulta inteira.
+    """
+    bruto = texto.encode("utf-8")
+    if len(bruto) <= limite:
+        return texto
+    cortado = bruto[:limite].decode("utf-8", "ignore")
+    espaco = cortado.rfind(" ")
+    if espaco > len(cortado) * 0.6:
+        cortado = cortado[:espaco]
+    return cortado.rstrip()
+
+
 def _normalizar(texto: str) -> str:
     texto = re.sub(r"\s+", " ", texto or "").strip()
     # Pontuacao arrastada junto na selecao ("closure," / "(closure)").
@@ -276,7 +295,7 @@ def consultar(texto: str, idioma: Optional[str] = None, definir: bool = True,
     a palavra, tenta o outro (deteccao de palavra solta e chute) e, se achar,
     corrige o idioma e o sentido da traducao.
     """
-    termo = _normalizar(texto)[:MAX_CARACTERES]
+    termo = _cortar_em_bytes(_normalizar(texto)[:MAX_CARACTERES])
     if not termo:
         return Consulta(termo="", erro="Nada selecionado.")
     origem = idioma if idioma in ("en", "pt") else detectar_idioma(termo)
@@ -315,7 +334,7 @@ def consultar(texto: str, idioma: Optional[str] = None, definir: bool = True,
                 resultado.traducao = traducao
                 fontes.append("MyMemory")
         except RuntimeError as erro:
-            erros.append(f"Traducao indisponivel: {erro}.")
+            erros.append(f"Tradução indisponível: {erro}.")
         except (requests.RequestException, ValueError) as erro:
             erros.append(_mensagem_rede("traducao", erro))
 
@@ -323,7 +342,7 @@ def consultar(texto: str, idioma: Optional[str] = None, definir: bool = True,
     if erros:
         resultado.erro = " ".join(erros)
     elif not resultado.definicoes and resultado.traducao is None:
-        resultado.erro = "Nenhuma definicao ou traducao encontrada."
+        resultado.erro = "Nenhuma definição ou tradução encontrada."
 
     # Erro de rede nao vai para o cache; "palavra desconhecida" vai.
     if not erros:
@@ -345,13 +364,13 @@ def _ajustar_caixa(original: str, traducao: str) -> str:
 
 def _definir(termo: str, lingua: str) -> Tuple[List[str], str]:
     if lingua == "pt":
-        return _definir_pt(termo), "Wikcionario"
+        return _definir_pt(termo), "Wikcionário"
     return _definir_en(termo), "Free Dictionary API"
 
 
 def _mensagem_rede(o_que: str, erro: Exception) -> str:
     if isinstance(erro, requests.Timeout):
-        return f"Sem resposta do servico de {o_que} (tempo esgotado)."
+        return f"Sem resposta do serviço de {o_que} (tempo esgotado)."
     if isinstance(erro, requests.ConnectionError):
-        return f"Sem conexao com o servico de {o_que}."
-    return f"Falha no servico de {o_que}."
+        return f"Sem conexão com o serviço de {o_que}."
+    return f"Falha no serviço de {o_que}."

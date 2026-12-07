@@ -34,6 +34,7 @@ from configuracoes import APP_VERSAO
 REPOSITORIO = "DEMTRIOBS/Lumina"
 URL_API = f"https://api.github.com/repos/{REPOSITORIO}/releases/latest"
 URL_RELEASES = f"https://github.com/{REPOSITORIO}/releases/latest"
+PREFIXO_DOWNLOAD = f"https://github.com/{REPOSITORIO}/releases/download/"
 USER_AGENT = "Lumina-atualizador"
 TEMPO_LIMITE = 6
 
@@ -133,7 +134,10 @@ def escolher_asset(assets, modo):
     por_nome = {}
     for asset in assets or []:
         nome = str(asset.get("name", ""))
-        if nome and asset.get("browser_download_url"):
+        url = str(asset.get("browser_download_url") or "")
+        # So arquivo publicado nas Releases DESTE repositorio: o instalador
+        # roda em silencio, entao a origem nao pode ser outra.
+        if nome and url.startswith(PREFIXO_DOWNLOAD):
             por_nome[nome.lower()] = asset
     if modo == "instalado":
         for nome, asset in sorted(por_nome.items()):
@@ -236,28 +240,33 @@ def baixar(asset, ao_progredir=None, pasta=None, abrir=None, timeout=30):
     resumo = hashlib.sha256()
     recebido = 0
 
-    with abrir(_pedido(asset["browser_download_url"], "application/octet-stream"),
-               timeout=timeout) as resposta, open(parcial, "wb") as saida:
-        total = total or int(resposta.headers.get("Content-Length") or 0)
-        while True:
-            bloco = resposta.read(256 * 1024)
-            if not bloco:
-                break
-            saida.write(bloco)
-            resumo.update(bloco)
-            recebido += len(bloco)
-            if ao_progredir and total:
-                ao_progredir(min(recebido / total, 1.0),
-                             f"Baixando… {recebido / 1048576:.1f} de {total / 1048576:.1f} MB")
-
     try:
+        # Dentro do try: queda de rede no meio tambem apaga o .parcial (antes
+        # ficavam dezenas de MB em %TEMP% a cada tentativa que falhava).
+        with abrir(_pedido(asset["browser_download_url"], "application/octet-stream"),
+                   timeout=timeout) as resposta, open(parcial, "wb") as saida:
+            total = total or int(resposta.headers.get("Content-Length") or 0)
+            while True:
+                bloco = resposta.read(256 * 1024)
+                if not bloco:
+                    break
+                saida.write(bloco)
+                resumo.update(bloco)
+                recebido += len(bloco)
+                if ao_progredir and total:
+                    ao_progredir(min(recebido / total, 1.0),
+                                 f"Baixando… {recebido / 1048576:.1f} de "
+                                 f"{total / 1048576:.1f} MB")
         if total and recebido != total:
             raise IOError(f"download incompleto ({recebido} de {total} bytes)")
-        # A API passou a publicar o sha256 de cada arquivo ('digest'); quando
-        # vem, conferimos -- e de graca e pega arquivo corrompido no caminho.
+        # O GitHub publica o sha256 de cada arquivo ('digest'). Sem ele nao ha
+        # como saber se o executavel e o da release -- e ele roda em silencio.
         digest = str(asset.get("digest") or "")
-        if digest.startswith("sha256:") and digest[7:].lower() != resumo.hexdigest():
-            raise IOError("o arquivo baixado nao confere com o da release (sha256)")
+        if not digest.startswith("sha256:"):
+            raise IOError("a release não publicou a verificação (sha256) do arquivo; "
+                          "baixe pela página de Releases")
+        if digest[7:].lower() != resumo.hexdigest():
+            raise IOError("o arquivo baixado não confere com o da release (sha256)")
         os.replace(parcial, destino)
     except Exception:
         try:
@@ -369,7 +378,7 @@ def aplicar(baixado, modo, exe_atual=None, pid=None) -> str:
     Retorna o caminho do .cmd. Levanta excecao se nao der para trocar.
     """
     if modo == "fonte" or not getattr(sys, "frozen", False):
-        raise RuntimeError("rodando do codigo-fonte: atualize com git pull")
+        raise RuntimeError("rodando do código-fonte: atualize com git pull")
     exe_atual = os.path.abspath(exe_atual or sys.executable)
     pid = os.getpid() if pid is None else pid
     instalador = os.path.basename(baixado).lower().startswith(PREFIXO_INSTALADOR.lower())
@@ -379,8 +388,8 @@ def aplicar(baixado, modo, exe_atual=None, pid=None) -> str:
     else:
         if not _pasta_gravavel(os.path.dirname(exe_atual)):
             raise PermissionError(
-                "sem permissao para gravar na pasta do Lumina; baixe a nova "
-                "versao pela pagina de Releases")
+                "sem permissão para gravar na pasta do Lumina; baixe a nova "
+                "versão pela página de Releases")
         texto = gerar_script_troca(exe_atual, baixado, pid)
 
     script = os.path.join(os.path.dirname(baixado), "lumina-atualizar.cmd")
@@ -407,7 +416,7 @@ def baixar_e_aplicar_em_segundo_plano(novidade, ao_progredir, ao_terminar):
             ao_progredir(1.0, "Instalando… o Lumina vai reabrir sozinho.")
             aplicar(caminho, novidade.modo)
         except Exception as erro:
-            ao_terminar(False, f"Nao foi possivel atualizar: {erro}")
+            ao_terminar(False, f"Não foi possível atualizar: {erro}")
             return
         ao_terminar(True, f"Lumina {novidade.versao} baixado. Reiniciando…")
 

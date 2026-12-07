@@ -105,6 +105,10 @@ def _amplificar_wav(caminho: str, ganho: float, normalizar: bool = True) -> bool
         amostras.frombytes(quadros)
         if not amostras:
             return False
+        # Os mesmos bytes lidos sem sinal ja sao o indice da tabela: dispensa
+        # o `v & 0xFFFF` por amostra e deixa o laco todo em C via map().
+        indices = array.array("H")
+        indices.frombytes(quadros)
 
         fator = float(ganho)
         if normalizar:
@@ -114,7 +118,7 @@ def _amplificar_wav(caminho: str, ganho: float, normalizar: bool = True) -> bool
             fator *= _ALVO / pico
 
         tabela = _tabela_de_ganho(fator)
-        tratadas = array.array("h", (tabela[v & 0xFFFF] for v in amostras))
+        tratadas = array.array("h", map(tabela.__getitem__, indices))
 
         with wave.open(caminho, "wb") as saida:
             saida.setnchannels(parametros.nchannels)
@@ -253,6 +257,21 @@ $sintetizador.Dispose()
 # aberto, uma consulta por execucao basta.
 _VOZES_CACHE = None
 _TRAVA_VOZES = threading.Lock()
+# Uma consulta de cada vez: quem chega durante o pre-aquecimento espera por
+# ele em vez de abrir um segundo PowerShell. E uma falha (PowerShell lento,
+# antivirus segurando) nao vira "sem vozes" para sempre -- tenta de novo
+# depois de um minuto.
+_BUSCANDO_VOZES = None          # threading.Event da consulta em andamento
+_FALHOU_EM = 0.0
+
+
+def vozes_conhecidas():
+    """A lista de vozes se ja for conhecida; None se ainda e preciso consultar.
+
+    Nao bloqueia: e o que a interface pergunta antes de decidir se pode
+    consultar ali mesmo ou se precisa mandar a consulta para outra thread.
+    """
+    return list(_VOZES_CACHE) if _VOZES_CACHE is not None else None
 
 
 def preaquecer_vozes() -> None:
@@ -293,6 +312,10 @@ class Narrador:
         # Tk) e do vigia (thread do subprocesso) ao mesmo tempo.
         self._trava = threading.RLock()
         self._processo = None
+        # A sintese para arquivo do modo amplificado. Antes era um
+        # subprocess.run sem dono: virar dez paginas deixava dez PowerShells
+        # sintetizando paginas que ninguem ia ouvir.
+        self._sintese = None
         self._pasta = None
         self._pausado = False
         self._tocando_arquivo = False
@@ -353,10 +376,22 @@ class Narrador:
         enquanto o programa esta aberto, entao so vale consultar uma vez -- e
         uma vez para o programa todo, nao para cada narrador criado.
         """
-        global _VOZES_CACHE
-        if _VOZES_CACHE is not None:
-            return list(_VOZES_CACHE)
+        global _VOZES_CACHE, _BUSCANDO_VOZES, _FALHOU_EM
+        with _TRAVA_VOZES:
+            if _VOZES_CACHE is not None:
+                return list(_VOZES_CACHE)
+            if time.time() - _FALHOU_EM < 60:
+                return []
+            em_andamento = _BUSCANDO_VOZES
+            if em_andamento is None:
+                _BUSCANDO_VOZES = threading.Event()
+        if em_andamento is not None:
+            em_andamento.wait(35)
+            with _TRAVA_VOZES:
+                return list(_VOZES_CACHE or [])
+
         nomes = []
+        consultou = False
         try:
             script = self._gravar("vozes.ps1", _SCRIPT_VOZES)
             saida = os.path.join(self._pasta_temporaria(), "vozes.txt")
@@ -367,14 +402,20 @@ class Narrador:
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             if os.path.exists(saida):
+                consultou = True
                 with open(saida, "r", encoding="utf-8") as arquivo:
                     nomes = [l.strip() for l in arquivo if l.strip()]
         except Exception as erro:
             print(f"[Voz] Nao foi possivel listar as vozes: {erro}")
         with _TRAVA_VOZES:
-            if _VOZES_CACHE is None:
+            if consultou or nomes:
                 _VOZES_CACHE = nomes
-            return list(_VOZES_CACHE)
+            else:
+                _FALHOU_EM = time.time()
+            evento, _BUSCANDO_VOZES = _BUSCANDO_VOZES, None
+            if evento is not None:
+                evento.set()
+            return list(_VOZES_CACHE or [])
 
     @property
     def falando(self) -> bool:
@@ -461,13 +502,35 @@ class Narrador:
             script = self._gravar("falar_arquivo.ps1", _SCRIPT_ARQUIVO)
             entrada = self._gravar(f"texto_alto_{geracao}.txt", texto)
             saida = os.path.join(self._pasta_temporaria(), f"fala_{geracao}.wav")
-            subprocess.run(
+            sintese = subprocess.Popen(
                 [_caminho_powershell(), "-NoProfile", "-NonInteractive",
                  "-ExecutionPolicy", "Bypass", "-File", script,
                  "-Texto", entrada, "-Saida", saida, "-Voz", voz or "",
                  "-Velocidade", str(int(velocidade)), "-Tom", str(int(tom))],
                 creationflags=_SEM_JANELA, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=300)
+                stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            with self._trava:
+                if self._geracao != geracao:
+                    # Pararam entre o pedido e o processo nascer.
+                    sintese.kill()
+                self._sintese = sintese
+            try:
+                sintese.wait(timeout=300)
+            except subprocess.TimeoutExpired:
+                sintese.kill()
+                raise
+            finally:
+                with self._trava:
+                    if self._sintese is sintese:
+                        self._sintese = None
+            if self._geracao != geracao:
+                saida_morta = saida
+                saida = None
+                try:
+                    os.remove(saida_morta)
+                except OSError:
+                    pass
+                return
             if not os.path.exists(saida) or os.path.getsize(saida) < 128:
                 saida = None
             else:
@@ -658,10 +721,17 @@ class Narrador:
         with self._trava:
             tocando = self._tocando_arquivo
             self._tocando_arquivo = False
-            # A sintese em andamento nao da para matar no meio, mas o
-            # incremento de geracao logo abaixo faz o resultado dela ser
-            # descartado em vez de comecar a tocar depois do "parar".
+            # A sintese em andamento morre aqui; e o incremento de geracao
+            # logo abaixo garante que nada dela comece a tocar depois.
             self._preparando = 0
+            sintese = self._sintese
+            self._sintese = None
+        if sintese is not None:
+            try:
+                if sintese.poll() is None:
+                    sintese.kill()
+            except Exception:
+                pass
         if tocando and winsound is not None:
             try:
                 # SND_PURGE nao e suportado no Windows moderno; PlaySound(None)

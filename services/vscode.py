@@ -533,6 +533,27 @@ def _decodificar(bruto: bytes, cortado: bool) -> str:
         return bruto.decode("latin-1")
 
 
+_NOMES_SENSIVEIS = {
+    ".env", ".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials",
+    "credentials.json", "secrets.json", "secrets.yaml", "secrets.yml",
+    ".htpasswd", "known_hosts", "authorized_keys",
+}
+_EXT_SENSIVEIS = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore",
+                  ".kdbx", ".ppk", ".asc", ".gpg"}
+
+
+def eh_sensivel(caminho: str) -> bool:
+    """Arquivos que costumam guardar segredos (.env, chaves, credenciais)."""
+    nome = os.path.basename(caminho or "").lower()
+    if not nome:
+        return False
+    if nome in _NOMES_SENSIVEIS or os.path.splitext(nome)[1] in _EXT_SENSIVEIS:
+        return True
+    # .env.local, .env.production...; e "secret" em qualquer parte do nome.
+    return nome.startswith(".env.") or "secret" in nome
+
+
 def ler_trecho(caminho: str, max_chars: int = 12000) -> str:
     """Texto do arquivo, cortado em `max_chars` (com aviso de corte).
 
@@ -542,13 +563,19 @@ def ler_trecho(caminho: str, max_chars: int = 12000) -> str:
     ainda e salvo em ANSI.
     """
     if not caminho or not os.path.isfile(caminho):
-        raise ArquivoIlegivel("Arquivo nao encontrado no disco.")
+        raise ArquivoIlegivel("Arquivo não encontrado no disco.")
+    if eh_sensivel(caminho):
+        # O conteudo iria para o provedor de IA (talvez na nuvem). Senhas e
+        # chaves privadas nao saem da maquina por um clique distraido.
+        raise ArquivoIlegivel(
+            f"“{os.path.basename(caminho)}” parece guardar senhas ou chaves "
+            "(segredos). Por segurança ele não é enviado à IA.")
     if os.path.splitext(caminho)[1].lower() in _EXT_BINARIAS:
-        raise ArquivoIlegivel("Arquivo binario: nao ha texto para ler.")
+        raise ArquivoIlegivel("Arquivo binário: não há texto para ler.")
     try:
         tamanho = os.path.getsize(caminho)
     except OSError as erro:
-        raise ArquivoIlegivel(f"Nao foi possivel ler o arquivo: {erro}") from erro
+        raise ArquivoIlegivel(f"Não foi possível ler o arquivo: {erro}") from erro
     if tamanho > MAX_BYTES:
         raise ArquivoIlegivel("Arquivo grande demais para enviar como contexto.")
 
@@ -558,13 +585,13 @@ def ler_trecho(caminho: str, max_chars: int = 12000) -> str:
         with open(caminho, "rb") as f:
             bruto = f.read(max_chars * 4 + 4)
     except OSError as erro:
-        raise ArquivoIlegivel(f"Nao foi possivel ler o arquivo: {erro}") from erro
+        raise ArquivoIlegivel(f"Não foi possível ler o arquivo: {erro}") from erro
     if b"\x00" in bruto[:8192]:
         # UTF-16 tambem tem NUL, mas comeca com BOM; o resto e binario mesmo.
         if bruto[:2] in (b"\xff\xfe", b"\xfe\xff"):
             texto = bruto.decode("utf-16", "replace")
         else:
-            raise ArquivoIlegivel("Arquivo binario: nao ha texto para ler.")
+            raise ArquivoIlegivel("Arquivo binário: não há texto para ler.")
     else:
         texto = _decodificar(bruto, cortado=tamanho > len(bruto))
 

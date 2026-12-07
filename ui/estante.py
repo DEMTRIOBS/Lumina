@@ -11,6 +11,7 @@ seletor de pasta -- em meia tela ela consumiria quase toda a largura util.
 import os
 import subprocess
 import sys
+import threading
 import tkinter as tk
 import unicodedata
 from tkinter import filedialog
@@ -22,10 +23,15 @@ import ui.componentes as C
 import ui.icones as icones
 from configuracoes import (APP_NOME, APP_VERSAO, CATEGORIAS, ESP, FONTE_UI,
                            LIMIAR_COMPACTO, RAIO, T,
-                           adivinhar_categoria)
+                           adivinhar_categoria, normalizar_categoria)
+
+# Soltar uma pasta com mais livros que isto pede confirmacao antes de importar.
+LIMITE_SEM_CONFIRMAR = 15
 from core.branding import carregar_logo
+from core.texto import plural
 from database.pastas import SOLTOS, TODOS
-from services.pdf_service import TIPOS_ARQUIVO, eh_livro, preparar_epub
+from services.pdf_service import (TIPOS_ARQUIVO, apagar_caches, eh_livro,
+                                  preparar_epub)
 from ui.modais import Modais
 
 LARGURA_CARTAO = 178
@@ -37,7 +43,7 @@ def _rotulo_formato(livro):
     return "EPUB" if caminho.endswith(".epub") else "PDF"
 ALTURA_CAPA = 208
 LARGURA_BARRA = 214
-ORDENACOES = ["Recentes", "Titulo", "Progresso", "Adicionados"]
+ORDENACOES = ["Recentes", "Título", "Progresso", "Adicionados"]
 
 # Miniatura da capa no modo lista. Em faixa estreita o cartao de grade deixa
 # UM livro por tela; deitado, a mesma altura mostra oito.
@@ -75,8 +81,16 @@ class TelaEstante(ctk.CTkFrame):
         self.expandidas = self._expandidas_salvas()
 
         self._colunas_anteriores = 0
+        # Quantas colunas da grade ja receberam peso: a lista e o estado
+        # vazio precisam zerar TODAS, nao so as da grade nova.
+        self._colunas_config = 0
         self._compacto = None
         self._agendado_layout = None
+        self._agendado_filtro = None
+        # os.path.exists por livro, uma vez por recarga: num pendrive ou
+        # compartilhamento de rede cada consulta pode custar segundos.
+        self._existe_cache = {}
+        self._ligacoes = {}
 
         # Selecao multipla (Ctrl/Shift+clique). Guarda ids, nao widgets: a
         # estante e redesenhada inteira a cada recarga.
@@ -84,7 +98,7 @@ class TelaEstante(ctk.CTkFrame):
         self._ancora = None              # ultimo clique, origem do Shift+clique
         self._ordem_visivel = []         # ids na ordem em que aparecem
         self._visuais = {}               # id_livro -> widget do cartao/linha
-        self._importando = False
+        self._importando = False     # ou o estado da importacao em curso
         self._sobreposicao = None
 
         self._carregar_logo()
@@ -145,8 +159,24 @@ class TelaEstante(ctk.CTkFrame):
         self._construir_barra_pastas(corpo)
         self._construir_conteudo(corpo)
 
-        self.rodape = C.rotulo(self, "", 10, "normal", "texto_suave", ancora="center")
+        self.rodape = C.rotulo(self, "", 11, "normal", "texto_suave", ancora="center")
         self.rodape.grid(row=2, column=0, sticky="ew", pady=(0, ESP["sm"]))
+
+        # Progresso da importacao, no lugar do rodape enquanto dura: "nunca
+        # deixe a pessoa se perguntar se o programa continua funcionando".
+        self.faixa_importacao = C.quadro(self, "superficie", raio=RAIO["md"])
+        self.faixa_importacao.grid(row=2, column=0, sticky="ew", padx=ESP["lg"],
+                                   pady=(0, ESP["sm"]))
+        self.faixa_importacao.grid_columnconfigure(0, weight=1)
+        self.lbl_importacao = C.rotulo(self.faixa_importacao, "", 11, "bold")
+        self.lbl_importacao.grid(row=0, column=0, sticky="ew", padx=ESP["md"], pady=ESP["xs"])
+        self.barra_importacao = C.BarraProgresso(self.faixa_importacao, altura=4)
+        self.barra_importacao.grid(row=1, column=0, sticky="ew", padx=ESP["md"],
+                                   pady=(0, ESP["sm"]))
+        C.botao(self.faixa_importacao, "Parar", self._cancelar_importacao, largura=80,
+                altura=28, variante="secundario").grid(row=0, column=1, rowspan=2,
+                                                       padx=(0, ESP["md"]))
+        self.faixa_importacao.grid_remove()
 
         self.bind("<Configure>", self._ao_redimensionar)
 
@@ -166,9 +196,14 @@ class TelaEstante(ctk.CTkFrame):
         self.lbl_marca = C.rotulo(self.marca, APP_NOME, 16, "bold")
         self.lbl_marca.pack(side="left")
 
-        self.entry_filtro = C.campo(cabecalho, "Filtrar por titulo ou autor…", largura=160)
+        self.entry_filtro = C.campo(cabecalho, "Filtrar por título ou autor…", largura=160)
         self.entry_filtro.grid(row=0, column=1, sticky="ew", padx=ESP["sm"])
         self.entry_filtro.bind("<KeyRelease>", self._ao_filtrar)
+        # Enter abre o primeiro resultado; Esc limpa o que foi digitado.
+        self.entry_filtro.bind("<Return>", self._abrir_primeiro)
+        self.entry_filtro.bind("<Escape>", self._esc_no_filtro)
+        C.Tooltip(self.entry_filtro, "Filtrar a biblioteca inteira (Ctrl+F)  ·  "
+                                     "Enter abre o primeiro  ·  Esc limpa")
 
         # `grid` aqui (e nao `pack`) para que esconder o seletor com
         # grid_remove() nao bagunce a ordem dos botoes ao restaurar.
@@ -180,11 +215,12 @@ class TelaEstante(ctk.CTkFrame):
         self.seletor_ordem.grid(row=0, column=0, padx=(0, ESP["sm"]))
 
         C.botao_icone(acoes, "config", self._abrir_configuracoes,
-                      "Configuracoes e assistente de IA").grid(row=0, column=1, padx=2)
+                      "Configurações, tema e atalhos (F1)").grid(row=0, column=1, padx=2)
         self.btn_adicionar = C.botao(acoes, "Adicionar livro", self.adicionar_livros,
                                      largura=140, icone="＋")
         self.btn_adicionar.grid(row=0, column=2, padx=(ESP["sm"], 0))
-        C.Tooltip(self.btn_adicionar, "Adicionar um ou mais livros (PDF ou EPUB) a pasta aberta")
+        C.Tooltip(self.btn_adicionar,
+                  "Adicionar um ou mais livros (PDF ou EPUB) à pasta aberta (Ctrl+O)")
 
     # ---------------------------------------------------------- barra lateral
     def _construir_barra_pastas(self, pai):
@@ -197,7 +233,7 @@ class TelaEstante(ctk.CTkFrame):
         topo = C.quadro(self.barra, "transparent")
         topo.grid(row=0, column=0, sticky="ew", padx=ESP["sm"], pady=(ESP["sm"], 0))
         C.botao_icone(topo, "anterior", self.alternar_barra_pastas,
-                      "Recolher o menu de pastas", tamanho=22).pack(side="left")
+                      "Recolher o menu de pastas", tamanho=26).pack(side="left")
         C.rotulo(topo, "PASTAS", 10, "bold", "texto_suave").pack(side="left", padx=ESP["xs"])
         C.botao_icone(topo, "adicionar", lambda: self._nova_pasta(None),
                       "Nova pasta na raiz", tamanho=26).pack(side="right")
@@ -231,16 +267,19 @@ class TelaEstante(ctk.CTkFrame):
         if self._compacto:
             self.barra.grid_remove()
             self.btn_abrir_pastas.grid_remove()
+            self.btn_opcoes_pasta.grid()
             return
         if self.barra_recolhida:
             self.barra.grid_remove()
             self.btn_abrir_pastas.grid()
             self.seletor_pasta.grid()
+            self.btn_opcoes_pasta.grid()
             self._atualizar_seletor_compacto()
         else:
             self.btn_abrir_pastas.grid_remove()
             self.barra.grid()
             self.seletor_pasta.grid_remove()
+            self.btn_opcoes_pasta.grid_remove()
 
     # -------------------------------------------------------------- conteudo
     def _construir_conteudo(self, pai):
@@ -274,8 +313,16 @@ class TelaEstante(ctk.CTkFrame):
         # Seletor de pasta que substitui a arvore quando a janela fica estreita.
         self.seletor_pasta = C.seletor(direita, ["Todos os livros"],
                                        self._ao_escolher_pasta_compacta, largura=170)
-        self.seletor_pasta.grid(row=0, column=0, padx=(0, ESP["sm"]))
+        self.seletor_pasta.grid(row=0, column=0, padx=(0, ESP["xs"]))
         self.seletor_pasta.grid_remove()
+        # Sem a arvore (meia tela ou menu recolhido) sumiam a ordenacao, o
+        # "Nova pasta" e o renomear/mover/excluir da pasta aberta. Este botao
+        # e o caminho para tudo isso.
+        self.btn_opcoes_pasta = C.botao_icone(
+            direita, "mais_opcoes", self._menu_compacto,
+            "Nova pasta, ações da pasta aberta e ordenação", tamanho=30)
+        self.btn_opcoes_pasta.grid(row=0, column=1, padx=(0, ESP["sm"]))
+        self.btn_opcoes_pasta.grid_remove()
 
         self.switch_sub = ctk.CTkSwitch(
             direita, text="Incluir subpastas", command=self._alternar_subpastas,
@@ -287,7 +334,7 @@ class TelaEstante(ctk.CTkFrame):
                            fg_color="superficie_alt")
         if self.cfg.obter_bool("incluir_subpastas", True):
             self.switch_sub.select()
-        self.switch_sub.grid(row=0, column=1)
+        self.switch_sub.grid(row=0, column=2)
 
         self.area = C.rolavel(conteudo, "fundo")
         self.area.grid(row=1, column=0, sticky="nsew", padx=ESP["lg"], pady=ESP["md"])
@@ -320,7 +367,7 @@ class TelaEstante(ctk.CTkFrame):
             botao._largura_cheia = largura
             self.btns_selecao[chave] = botao
         C.Tooltip(self.btns_selecao["lido"],
-                  "Leva o progresso a 100% (ultima pagina)")
+                  "Leva o progresso a 100% (última página)")
         self.barra_selecao = barra
         barra.grid_remove()
 
@@ -330,15 +377,35 @@ class TelaEstante(ctk.CTkFrame):
     def construir_interface(self):
         """Recarrega do banco e redesenha (chamado ao entrar na tela)."""
         self.controlador.title(f"{APP_NOME} {APP_VERSAO}")
+        # Mede ANTES de desenhar: com a largura velha (ou a de 980 px do
+        # primeiro desenho), a estante era montada duas vezes -- uma errada,
+        # e outra quando o <Configure> chegava com a medida certa.
+        try:
+            self.update_idletasks()
+            if self.winfo_width() > 1:
+                self._ajustar_compacto()
+        except Exception:
+            pass
+        self.ativar_atalhos()
         self.recarregar()
 
     def recarregar(self):
+        self._existe_cache = {}
         self.livros = self._carregar_livros()
         self._desenhar_arvore()
         self._desenhar_trilha()
-        if self._compacto:
+        if self._compacto or self.barra_recolhida:
+            # Recolhida com janela larga o seletor tambem esta a vista: sem
+            # isto, pasta criada nao aparecia nele e a excluida continuava.
             self._atualizar_seletor_compacto()
         self._desenhar()
+
+    def _arquivo_existe(self, livro):
+        caminho = livro.get("caminho_pdf") or ""
+        existe = self._existe_cache.get(caminho)
+        if existe is None:
+            existe = self._existe_cache[caminho] = os.path.exists(caminho)
+        return existe
 
     def _carregar_livros(self):
         # Com filtro digitado a busca vale para a biblioteca inteira: procurar
@@ -361,7 +428,7 @@ class TelaEstante(ctk.CTkFrame):
             widget.destroy()
         C.limpar_registro_mortos()
 
-        total = len(self.banco.obter_estante())
+        total = self.banco.contar_livros()
         self._linha_arvore(TODOS, "Todos os livros", "biblioteca", 0, total, False, None)
 
         soltos = self.pastas.contar_soltos()
@@ -404,13 +471,15 @@ class TelaEstante(ctk.CTkFrame):
 
         recuo = ESP["xs"] + profundidade * 12
 
+        # Alvo de 24 px: a seta de 18 px era dificil de acertar.
         if tem_filhas:
             aberta = chave in self.expandidas
             seta = C.botao_icone(linha, "baixo" if aberta else "proximo",
-                                 lambda c=chave: self._alternar_expansao(c), "", tamanho=18)
+                                 lambda c=chave: self._alternar_expansao(c),
+                                 "Recolher" if aberta else "Expandir", tamanho=24, corpo=13)
             seta.pack(side="left", padx=(recuo, 0))
         else:
-            C.quadro(linha, "transparent", width=18, height=18).pack(
+            C.quadro(linha, "transparent", width=24, height=24).pack(
                 side="left", padx=(recuo, 0))
 
         # O icone vai num rotulo proprio: glifo e texto usam fontes diferentes
@@ -427,15 +496,16 @@ class TelaEstante(ctk.CTkFrame):
         botao = ctk.CTkButton(
             linha, text=self._encurtar(nome, limite), anchor="w", height=28,
             corner_radius=RAIO["sm"], fg_color="transparent",
-            hover_color=T.borda, font=ctk.CTkFont(FONTE_UI, 11,
-                                                  "bold" if selecionada else "normal"),
-            text_color=T.destaque if selecionada else T.texto,
+            hover_color=T.borda, font=C.fonte(12, "bold" if selecionada else "normal"),
+            text_color=T.texto,
             command=lambda c=chave: self.selecionar_pasta(c))
-        C.registrar_estilo(botao, hover_color="borda")
+        C.registrar_estilo(botao, hover_color="borda", text_color="texto")
         botao.pack(side="left", fill="x", expand=True)
+        if len(nome) > limite:
+            C.Tooltip(botao, nome)
 
-        C.rotulo(linha, str(contagem) if contagem else "", 9, "normal",
-                 "texto_suave", ancora="e", width=22).pack(side="right", padx=(0, ESP["xs"]))
+        C.rotulo(linha, str(contagem) if contagem else "", 10, "normal",
+                 "texto_suave", ancora="e", width=24).pack(side="right", padx=(0, ESP["xs"]))
 
         if pasta is not None:
             for widget in (linha, botao):
@@ -524,8 +594,10 @@ class TelaEstante(ctk.CTkFrame):
         # Colunas de conteudo com largura natural e uma coluna-sobra elastica no
         # fim: assim um unico livro fica encostado a esquerda em vez de flutuar
         # no meio da tela.
+        self._zerar_colunas()
         for indice in range(colunas + 1):
             self.area.grid_columnconfigure(indice, weight=1 if indice == colunas else 0)
+        self._colunas_config = colunas + 1
 
         posicao = 0
         for pasta in subpastas:
@@ -545,11 +617,22 @@ class TelaEstante(ctk.CTkFrame):
         self._atualizar_rodape(itens, subpastas)
 
     # ------------------------------------------------------------ modo lista
+    def _zerar_colunas(self):
+        """Tira o peso de todas as colunas que a grade ja usou.
+
+        Antes so as colunas da grade NOVA eram zeradas: a coluna-sobra de
+        uma grade mais larga (ex.: a 8, maximizado) continuava elastica, e a
+        lista e o "Nenhum resultado" ficavam espremidos num canto.
+        """
+        for indice in range(max(self._colunas_config, 1) + 1):
+            self.area.grid_columnconfigure(indice, weight=0)
+        self._colunas_config = 0
+
     def _desenhar_lista(self, subpastas, itens):
         """Um item por linha, ocupando a largura toda."""
+        self._zerar_colunas()
         self.area.grid_columnconfigure(0, weight=1)
-        for indice in range(1, self._colunas_anteriores + 2):
-            self.area.grid_columnconfigure(indice, weight=0)
+        self._colunas_config = 1
 
         linha = 0
         for pasta in subpastas:
@@ -574,10 +657,10 @@ class TelaEstante(ctk.CTkFrame):
         nome.grid(row=0, column=1, sticky="ew")
 
         quantos = self.pastas.contar_livros(id_pasta, recursivo=True)
-        C.rotulo(caixa, f"{quantos} livro(s)" if quantos else "vazia", 9, "normal",
+        C.rotulo(caixa, plural(quantos, "livro") if quantos else "vazia", 10, "normal",
                  "texto_suave", ancora="e").grid(row=0, column=2, padx=ESP["xs"])
         C.botao_icone(caixa, "mais_opcoes", lambda p=pasta: self._menu_pasta(p),
-                      "Mais acoes", tamanho=26).grid(row=0, column=3, padx=(0, ESP["xs"]))
+                      "Mais ações", tamanho=26).grid(row=0, column=3, padx=(0, ESP["xs"]))
 
         abrir = lambda _=None, c=id_pasta: self.selecionar_pasta(c)
         for widget in (caixa, simbolo, nome):
@@ -587,7 +670,7 @@ class TelaEstante(ctk.CTkFrame):
         return caixa
 
     def _linha_livro(self, livro):
-        existe = os.path.exists(livro.get("caminho_pdf") or "")
+        existe = self._arquivo_existe(livro)
         caixa = C.quadro(self.area, "superficie", raio=RAIO["sm"])
         caixa.grid_columnconfigure(1, weight=1)
 
@@ -603,12 +686,12 @@ class TelaEstante(ctk.CTkFrame):
             C.registrar_estilo(capa, fg_color="superficie_alt", text_color="texto_suave")
         capa.grid(row=0, column=0, rowspan=3, padx=(ESP["sm"], ESP["sm"]), pady=ESP["sm"])
 
-        titulo = C.rotulo(caixa, self._encurtar(livro.get("titulo") or "Sem titulo", 60),
+        titulo = C.rotulo(caixa, self._encurtar(livro.get("titulo") or "Sem título", 60),
                           12, "bold", ancora="w")
         titulo.grid(row=0, column=1, sticky="ew", pady=(ESP["sm"], 0))
 
         legenda = self._legenda_do_livro(livro, existe)
-        C.rotulo(caixa, self._encurtar(legenda, 60), 9, "normal",
+        C.rotulo(caixa, self._encurtar(legenda, 60), 11, "normal",
                  "perigo" if not existe else "texto_suave", ancora="w").grid(
             row=1, column=1, sticky="ew")
 
@@ -617,13 +700,12 @@ class TelaEstante(ctk.CTkFrame):
         barra.set(fracao)
         barra.grid(row=2, column=1, sticky="ew", pady=(ESP["xs"], ESP["sm"]))
 
-        total = livro.get("total_paginas") or 0
-        info = (f"{int(fracao * 100)}%  ·  pag. {(livro.get('pagina_atual') or 0) + 1}"
-                f"{'/' + str(total) if total else ''}")
-        C.rotulo(caixa, info, 9, "normal", "texto_suave", ancora="e").grid(
-            row=0, column=2, rowspan=3, padx=ESP["xs"])
+        C.rotulo(caixa, self._info_progresso(livro, fracao), 10, "normal", "texto_suave",
+                 ancora="e").grid(row=0, column=2, rowspan=3, padx=ESP["xs"])
+        if livro.get("fixado"):
+            self._selo_fixado(caixa).grid(row=0, column=3, rowspan=3)
         C.botao_icone(caixa, "mais_opcoes", lambda: self._menu_livro(livro),
-                      "Mais acoes", tamanho=26).grid(row=0, column=3, rowspan=3,
+                      "Mais ações", tamanho=28).grid(row=0, column=4, rowspan=3,
                                                      padx=(0, ESP["xs"]))
 
         abrir = lambda _=None: self._clique_livro(livro)
@@ -636,6 +718,21 @@ class TelaEstante(ctk.CTkFrame):
         self._visuais[livro["id_livro"]] = caixa
         self._pintar_selecao(livro["id_livro"])
         return caixa
+
+    @staticmethod
+    def _info_progresso(livro, fracao):
+        total = livro.get("total_paginas") or 0
+        return (f"{int(fracao * 100)}%  ·  pág. {(livro.get('pagina_atual') or 0) + 1}"
+                f"{'/' + str(total) if total else ''}")
+
+    def _selo_fixado(self, pai):
+        """O livro fixado precisa SE MOSTRAR fixado: antes so a ordem dizia."""
+        selo = ctk.CTkLabel(pai, text=icones.icone("fixado"), width=20,
+                            text_color=T.texto_suave, font=C.fonte(12, "normal", icones.familia())
+                            if icones.eh_icone("fixado") else C.fonte(12))
+        C.registrar_estilo(selo, text_color="texto_suave")
+        C.Tooltip(selo, "Fixado no topo")
+        return selo
 
     def _legenda_do_livro(self, livro, existe):
         if not existe:
@@ -684,9 +781,9 @@ class TelaEstante(ctk.CTkFrame):
     def _atualizar_rodape(self, itens, subpastas):
         partes = []
         if subpastas:
-            partes.append(f"{len(subpastas)} pasta(s)")
-        partes.append(f"{len(itens)} livro(s)")
-        faltando = sum(1 for l in itens if not os.path.exists(l.get("caminho_pdf") or ""))
+            partes.append(plural(len(subpastas), "pasta"))
+        partes.append(plural(len(itens), "livro"))
+        faltando = sum(1 for l in itens if not self._arquivo_existe(l))
         if faltando:
             partes.append(f"{faltando} com arquivo ausente")
         self.rodape.configure(text="  ·  ".join(partes))
@@ -699,25 +796,29 @@ class TelaEstante(ctk.CTkFrame):
         elif isinstance(self.pasta_atual, int):
             nome = (self.pastas.obter(self.pasta_atual) or {}).get("nome", "esta pasta")
             self._estado_vazio(
-                "pasta", f"“{nome}” esta vazia",
-                "Adicione PDFs e EPUBs direto aqui ou crie subpastas\npara separar por materia.",
+                "pasta", f"“{nome}” está vazia",
+                "Adicione PDFs e EPUBs direto aqui ou crie subpastas\npara separar por matéria.",
                 "Adicionar livro nesta pasta", self.adicionar_livros)
         elif self.pasta_atual == SOLTOS:
             self._estado_vazio("confirmado", "Nenhum livro solto",
-                               "Todos os seus livros ja estao organizados em pastas.",
+                               "Todos os seus livros já estão organizados em pastas.",
                                "Ver todos os livros", lambda: self.selecionar_pasta(TODOS))
         else:
             self._estado_vazio(
-                "biblioteca", "Sua biblioteca esta vazia",
-                "Adicione um PDF ou EPUB e ele vira um livro refluido, pronto para ler\n"
-                "em meia tela ao lado das suas outras janelas.",
+                "biblioteca", "Sua biblioteca está vazia",
+                "Adicione um PDF ou EPUB e ele vira um livro refluído, pronto para ler\n"
+                "em meia tela ao lado das suas outras janelas."
+                + ("\nTambém dá para arrastar os arquivos para cá."
+                   if getattr(self.controlador, "dnd_disponivel", False) else ""),
                 "Adicionar primeiro livro", self.adicionar_livros)
         self.rodape.configure(text="")
 
     def _estado_vazio(self, icone, titulo, descricao, texto_botao, comando):
         caixa = C.quadro(self.area, "transparent")
         caixa.grid(row=0, column=0, pady=80)
+        self._zerar_colunas()
         self.area.grid_columnconfigure(0, weight=1)
+        self._colunas_config = 1
         simbolo = ctk.CTkLabel(caixa, text=icones.icone(icone), text_color=T.texto_suave,
                                font=ctk.CTkFont(icones.familia(), 44))
         C.registrar_estilo(simbolo, text_color="texto_suave")
@@ -741,17 +842,19 @@ class TelaEstante(ctk.CTkFrame):
                      or termo in _sem_acento(os.path.basename(l.get("caminho_pdf") or ""))]
 
         ordem = self.cfg.obter("ordenacao_estante", "Recentes")
-        if ordem == "Titulo":
+        if ordem == "Título":
             itens = sorted(itens, key=lambda l: _sem_acento(l.get("titulo")))
         elif ordem == "Progresso":
             itens = sorted(itens, key=self._fracao_lida, reverse=True)
         elif ordem == "Adicionados":
             itens = sorted(itens, key=lambda l: l.get("data_adicao") or "", reverse=True)
         else:
-            itens = sorted(itens, key=lambda l: (l.get("fixado") or 0,
-                                                 l.get("data_ultimo_acesso") or ""),
+            itens = sorted(itens, key=lambda l: l.get("data_ultimo_acesso") or "",
                            reverse=True)
-        return itens
+        # "Fixar no topo" vale em QUALQUER ordem (antes so em Recentes). A
+        # ordenacao do Python e estavel: dentro de cada grupo a ordem
+        # escolhida se mantem.
+        return sorted(itens, key=lambda l: not l.get("fixado"))
 
     @staticmethod
     def _fracao_lida(livro):
@@ -804,10 +907,11 @@ class TelaEstante(ctk.CTkFrame):
         nome.pack(fill="x", padx=ESP["sm"])
 
         total = self.pastas.contar_livros(id_pasta, recursivo=True)
-        detalhe = f"{total} livro(s)"
+        detalhe = plural(total, "livro")
         if pasta["n_filhas"]:
-            detalhe += f"  ·  {pasta['n_filhas']} subpasta(s)"
-        C.rotulo(cartao, detalhe, 9, "normal", "texto_suave").pack(fill="x", padx=ESP["sm"])
+            detalhe += "  ·  " + plural(pasta["n_filhas"], "subpasta")
+        C.rotulo(cartao, detalhe, 10, "normal", "texto_suave",
+                 wraplength=LARGURA_CARTAO - 24, justify="left").pack(fill="x", padx=ESP["sm"])
 
         rodape = C.quadro(cartao, "transparent")
         rodape.pack(fill="x", padx=ESP["xs"], pady=(ESP["xs"], ESP["xs"]))
@@ -824,7 +928,7 @@ class TelaEstante(ctk.CTkFrame):
 
     def _cartao(self, livro):
         id_livro = livro["id_livro"]
-        existe = os.path.exists(livro.get("caminho_pdf") or "")
+        existe = self._arquivo_existe(livro)
 
         cartao = C.quadro(self.area, "superficie", raio=RAIO["md"], width=LARGURA_CARTAO)
         cartao.configure(border_width=1, border_color=T.superficie)
@@ -841,7 +945,7 @@ class TelaEstante(ctk.CTkFrame):
             C.registrar_estilo(widget_capa, fg_color="superficie_alt", text_color="texto_suave")
         widget_capa.pack(padx=ESP["sm"], pady=(ESP["sm"], ESP["xs"]))
 
-        titulo = livro.get("titulo") or "Sem titulo"
+        titulo = livro.get("titulo") or "Sem título"
         lbl_titulo = C.rotulo(cartao, self._encurtar(titulo, 40), 11, "bold",
                               ancora="w", wraplength=LARGURA_CARTAO - 24, justify="left")
         lbl_titulo.pack(fill="x", padx=ESP["sm"])
@@ -858,7 +962,7 @@ class TelaEstante(ctk.CTkFrame):
                 legenda = f"em {local}"
         if not existe:
             legenda = "Arquivo ausente"
-        C.rotulo(cartao, self._encurtar(legenda, 30), 9, "normal",
+        C.rotulo(cartao, self._encurtar(legenda, 28), 11, "normal",
                  "perigo" if not existe else "texto_suave",
                  ancora="w").pack(fill="x", padx=ESP["sm"])
 
@@ -867,11 +971,8 @@ class TelaEstante(ctk.CTkFrame):
         barra.set(fracao)
         barra.pack(fill="x", padx=ESP["sm"], pady=(ESP["sm"], ESP["xs"]))
 
-        total = livro.get("total_paginas") or 0
-        info = (f"{int(fracao * 100)}%  ·  pag. {(livro.get('pagina_atual') or 0) + 1}"
-                f"{'/' + str(total) if total else ''}")
-        C.rotulo(cartao, info, 9, "normal", "texto_suave", ancora="w").pack(
-            fill="x", padx=ESP["sm"])
+        C.rotulo(cartao, self._info_progresso(livro, fracao), 10, "normal", "texto_suave",
+                 ancora="w").pack(fill="x", padx=ESP["sm"])
 
         # Texto puro em vez de emoji: some a poluicao de cor no cartao.
         selos = []
@@ -884,11 +985,16 @@ class TelaEstante(ctk.CTkFrame):
 
         rodape = C.quadro(cartao, "transparent")
         rodape.pack(fill="x", padx=ESP["xs"], pady=(ESP["xs"], ESP["xs"]))
+        C.botao_icone(rodape, "mais_opcoes", lambda: self._menu_livro(livro), "Mais ações",
+                      tamanho=28).pack(side="right")
+        if livro.get("fixado"):
+            self._selo_fixado(rodape).pack(side="right")
         if selos:
-            C.rotulo(rodape, " · ".join(selos), 9, "normal", "texto_suave").pack(
+            # Quebra em vez de alargar: "123 grifos · 45 notas · 12 marcas"
+            # esticava o cartao alem da conta de colunas e cortava o ultimo.
+            C.rotulo(rodape, " · ".join(selos), 10, "normal", "texto_suave",
+                     wraplength=LARGURA_CARTAO - 70, justify="left").pack(
                 side="left", padx=ESP["xs"])
-        C.botao_icone(rodape, "mais_opcoes", lambda: self._menu_livro(livro), "Mais acoes",
-                      tamanho=26).pack(side="right")
 
         abrir = lambda _=None: self._clique_livro(livro)
         for widget in (widget_capa, lbl_titulo):
@@ -956,6 +1062,16 @@ class TelaEstante(ctk.CTkFrame):
         # Trocar de pasta e trocar de contexto: a selecao anterior nao vale.
         self.selecionados.clear()
         self._ancora = None
+        # Com filtro digitado a busca ignora as pastas: clicar numa pasta
+        # parecia nao fazer nada. Escolher uma pasta e sair da busca.
+        if self.filtro:
+            self._cancelar_filtro_agendado()
+            self.entry_filtro.delete(0, "end")
+            self.filtro = ""
+        try:
+            self.area._parent_canvas.yview_moveto(0)    # nova pasta comeca do topo
+        except Exception:
+            pass
         if isinstance(chave, int):
             # Abre a trilha ate a pasta escolhida para ela ficar visivel.
             for id_pasta, _ in self.pastas.caminho(chave)[:-1]:
@@ -1004,7 +1120,7 @@ class TelaEstante(ctk.CTkFrame):
                 self.recarregar()
                 C.Toast.mostrar(self, "Pasta movida.", "ok", 1400)
             else:
-                C.Toast.mostrar(self, "Nao da para mover uma pasta para dentro dela mesma.",
+                C.Toast.mostrar(self, "Não dá para mover uma pasta para dentro dela mesma.",
                                 "erro", 2600)
 
         proibidos = {pasta["id_pasta"]} | self.pastas.descendentes(pasta["id_pasta"])
@@ -1018,9 +1134,10 @@ class TelaEstante(ctk.CTkFrame):
 
         detalhes = []
         if subpastas:
-            detalhes.append(f"{subpastas} subpasta(s) tambem serao excluidas")
+            detalhes.append(plural(subpastas, "subpasta também será excluída",
+                                   "subpastas também serão excluídas"))
         if total:
-            detalhes.append(f"{total} livro(s) voltam para “Sem pasta”")
+            detalhes.append(plural(total, "livro volta", "livros voltam") + " para “Sem pasta”")
         extra = ("\n\n" + "\n".join("• " + d for d in detalhes)) if detalhes else ""
 
         def confirmar():
@@ -1032,12 +1149,12 @@ class TelaEstante(ctk.CTkFrame):
             if self.pasta_atual in alvos:
                 self.pasta_atual = TODOS
             self.recarregar()
-            C.Toast.mostrar(self, "Pasta excluida. Nenhum livro foi apagado.", "ok", 2200)
+            C.Toast.mostrar(self, "Pasta excluída. Nenhum livro foi apagado.", "ok", 2200)
 
         Modais.confirmar(
             self, "Excluir pasta",
-            f"“{pasta['nome']}” sera removida da organizacao.{extra}\n\n"
-            "Nenhum livro e apagado da biblioteca nem do disco.",
+            f"“{pasta['nome']}” será removida da organização.{extra}\n\n"
+            "Nenhum livro é apagado da biblioteca nem do disco.",
             texto_ok="Excluir pasta", perigo=True, ao_confirmar=confirmar)
 
     def _renomear_livro(self, livro):
@@ -1046,11 +1163,11 @@ class TelaEstante(ctk.CTkFrame):
         def aplicar(nome):
             self.banco.definir_titulo(livro["id_livro"], nome)
             self.recarregar()
-            C.Toast.mostrar(self, "Titulo atualizado.", "ok", 1400)
+            C.Toast.mostrar(self, "Título atualizado.", "ok", 1400)
 
         Modais.pedir_texto(self, "Renomear livro", "Como ele aparece na estante",
                            livro.get("titulo") or "", aplicar,
-                           texto_ok="Renomear", dica="Titulo do livro")
+                           texto_ok="Renomear", dica="Título do livro")
 
     def _definir_categoria(self, livro):
         """Camada 2: organiza a estante, nao muda a leitura."""
@@ -1060,13 +1177,13 @@ class TelaEstante(ctk.CTkFrame):
             self.recarregar()
             C.Toast.mostrar(self, "Categoria atualizada.", "ok", 1400)
 
-        atual = (livro.get("categoria") or "").strip()
+        atual = normalizar_categoria(livro.get("categoria"))
         if not atual:
             atual = adivinhar_categoria(livro.get("titulo"), livro.get("autor"))
         Modais.escolher_da_lista(
             self, "Categoria do livro",
-            "Serve para organizar e filtrar a estante. Nao altera a leitura: "
-            "quem manda na exibicao e o tipo de renderizacao (Ctrl+P no leitor).",
+            "Serve para organizar e filtrar a estante. Não altera a leitura: "
+            "quem manda na exibição é o tipo de renderização (Ctrl+P no leitor).",
             ["Sem categoria"] + [c for c in CATEGORIAS if c],
             atual if atual else "Sem categoria", aplicar)
 
@@ -1170,16 +1287,16 @@ class TelaEstante(ctk.CTkFrame):
             else:
                 Modais.confirmar(
                     self, "Arquivo diferente",
-                    "Este arquivo nao e identico ao original (outra edicao ou "
-                    "arquivo modificado).\n\nGrifos e marcacoes podem cair em "
+                    "Este arquivo não é idêntico ao original (outra edição ou "
+                    "arquivo modificado).\n\nGrifos e marcações podem cair em "
                     "lugares errados. Usar mesmo assim?",
                     texto_ok="Usar este arquivo", ao_confirmar=aplicar)
 
         Modais.confirmar(
-            self, "Arquivo nao encontrado",
-            f"O arquivo de “{livro.get('titulo')}” nao esta mais em:\n\n"
+            self, "Arquivo não encontrado",
+            f"O arquivo de “{livro.get('titulo')}” não está mais em:\n\n"
             f"{livro.get('caminho_pdf')}\n\n"
-            "Voce pode apontar o novo local do arquivo sem perder grifos e notas.",
+            "Você pode apontar o novo local do arquivo sem perder grifos e notas.",
             texto_ok="Localizar arquivo", ao_confirmar=relocalizar)
 
     def adicionar_livros(self):
@@ -1211,74 +1328,138 @@ class TelaEstante(ctk.CTkFrame):
         return True
 
     def importar_arquivos(self, caminhos):
-        """Adiciona arquivos a pasta aberta (botao "Adicionar" e arrastar-soltar)."""
+        """Adiciona arquivos a pasta aberta (botao "Adicionar" e arrastar-soltar).
+
+        UM arquivo por volta do laco do Tk, com progresso e "Parar". Antes o
+        laco inteiro rodava de uma vez: ler metadados e capa abre cada
+        arquivo, e um EPUB ainda e paginado inteiro -- com 20 livros o
+        Windows mostrava "Nao respondendo" sem dizer nada por minutos.
+        """
         # O pedido de senha espera a resposta com o resto da janela viva: um
         # segundo "Adicionar" ou outro arrasto nesse meio tempo nao pode
         # comecar uma importacao paralela.
         if self._importando:
             C.Toast.mostrar(self, "Ainda adicionando os livros anteriores…", "info", 1600)
             return
-        self._importando = True
+        caminhos = list(caminhos)
+        livros = [c for c in caminhos if eh_livro(c)]
+        ignorados = len(caminhos) - len(livros)
+        if not livros:
+            C.Toast.mostrar(self, "Nada a adicionar: só PDF e EPUB entram na estante."
+                            if ignorados else "Nada a adicionar.", "info", 2200)
+            return
+        self._importando = {
+            "fila": livros, "total": len(livros), "feitos": 0,
+            # Os novos livros caem na pasta que esta aberta -- e o
+            # comportamento esperado de qualquer gerenciador de arquivos.
+            "destino": self.pasta_atual if isinstance(self.pasta_atual, int) else None,
+            "novos": 0, "repetidos": 0, "protegidos": 0, "epubs": 0,
+            "ignorados": ignorados, "falhas": [], "cancelado": False,
+        }
+        self.rodape.grid_remove()
+        self.faixa_importacao.grid()
         try:
-            self._importar(caminhos)
-        finally:
-            self._importando = False
+            self.configure(cursor="watch")
+        except Exception:
+            pass
+        self.after(1, self._importar_proximo)
 
-    def _importar(self, caminhos):
-        # Os novos livros caem na pasta que esta aberta -- e o comportamento
-        # esperado de qualquer gerenciador de arquivos.
-        destino = self.pasta_atual if isinstance(self.pasta_atual, int) else None
+    def _cancelar_importacao(self):
+        if self._importando:
+            self._importando["cancelado"] = True
+            self.lbl_importacao.configure(text="Parando depois deste arquivo…")
 
-        novos, repetidos, falhas, protegidos, ignorados = 0, 0, 0, 0, 0
-        epubs = 0
-        for caminho in caminhos:
-            if not eh_livro(caminho):
-                ignorados += 1
-                continue
-            if not os.path.exists(caminho):
-                falhas += 1
-                continue
-            try:
-                id_livro = self.pdf_service.gerar_id_unico(caminho)
-                if self.banco.existe(id_livro):
-                    self.banco.definir_caminho(id_livro, caminho)
-                    repetidos += 1
-                    continue
-                if not self.desbloquear(caminho):
-                    protegidos += 1
-                    continue
-                meta = self.pdf_service.extrair_metadados(caminho)
-                capa = self.pdf_service.extrair_capa(caminho, id_livro)
-                self.banco.adicionar_livro(id_livro, caminho, capa, meta["titulo"],
-                                           meta["autor"], meta["total_paginas"],
-                                           id_pasta=destino)
-                novos += 1
-                if caminho.lower().endswith(".epub"):
-                    # Pagina o EPUB agora, em outro processo: e o que faz ele
-                    # abrir na hora depois, sem travar a leitura.
-                    preparar_epub(caminho)
-                    epubs += 1
-            except Exception as erro:
-                print(f"[Estante] Falha ao adicionar {caminho}: {erro}")
-                falhas += 1
+    def _importar_proximo(self):
+        estado = self._importando
+        if not estado:
+            return
+        if estado["cancelado"] or not estado["fila"]:
+            self._concluir_importacao()
+            return
+        caminho = estado["fila"].pop(0)
+        estado["feitos"] += 1
+        nome = os.path.basename(caminho)
+        self.lbl_importacao.configure(
+            text=f"Adicionando {estado['feitos']}/{estado['total']} — "
+                 f"{self._encurtar(nome, 60)}")
+        self.barra_importacao.set((estado["feitos"] - 1) / max(1, estado["total"]))
+        try:
+            # Pinta o rotulo ANTES do trabalho pesado deste arquivo.
+            self.update_idletasks()
+        except Exception:
+            pass
+        self._importar_um(caminho, estado)
+        self.after(1, self._importar_proximo)
 
+    def _importar_um(self, caminho, estado):
+        if not os.path.exists(caminho):
+            estado["falhas"].append((os.path.basename(caminho), "arquivo não encontrado"))
+            return
+        try:
+            id_livro = self.pdf_service.gerar_id_unico(caminho)
+            if self.banco.existe(id_livro):
+                self.banco.definir_caminho(id_livro, caminho)
+                estado["repetidos"] += 1
+                return
+            if not self.desbloquear(caminho):
+                estado["protegidos"] += 1
+                return
+            meta = self.pdf_service.extrair_metadados(caminho)
+            capa = self.pdf_service.extrair_capa(caminho, id_livro)
+            self.banco.adicionar_livro(id_livro, caminho, capa, meta["titulo"],
+                                       meta["autor"], meta["total_paginas"],
+                                       id_pasta=estado["destino"])
+            estado["novos"] += 1
+            if caminho.lower().endswith(".epub"):
+                # Pagina o EPUB agora, em outro processo: e o que faz ele
+                # abrir na hora depois, sem travar a leitura.
+                preparar_epub(caminho)
+                estado["epubs"] += 1
+        except Exception as erro:
+            print(f"[Estante] Falha ao adicionar {caminho}: {erro}")
+            estado["falhas"].append((os.path.basename(caminho), C.mensagem_erro(erro)))
+
+    def _concluir_importacao(self):
+        estado = self._importando
+        self._importando = False
+        try:
+            self.configure(cursor="")
+        except Exception:
+            pass
+        self.faixa_importacao.grid_remove()
+        self.rodape.grid()
         self.recarregar()
+
         partes = []
-        if novos:
-            nome = self._nome_da_pasta(destino)
-            partes.append(f"{novos} adicionado(s)" + (f" em “{nome}”" if nome else ""))
-        if repetidos:
-            partes.append(f"{repetidos} ja na estante")
-        if protegidos:
-            partes.append(f"{protegidos} protegido(s) sem senha")
-        if falhas:
-            partes.append(f"{falhas} com erro")
-        if ignorados:
-            partes.append(f"{ignorados} ignorado(s): nao e PDF nem EPUB")
-        if epubs:
+        if estado["novos"]:
+            nome = self._nome_da_pasta(estado["destino"])
+            partes.append(plural(estado["novos"], "adicionado") + (f" em “{nome}”" if nome else ""))
+        if estado["repetidos"]:
+            partes.append(f"{estado['repetidos']} já na estante")
+        if estado["protegidos"]:
+            partes.append(plural(estado["protegidos"], "protegido") + " por senha")
+        if estado["falhas"]:
+            partes.append(f"{len(estado['falhas'])} com erro")
+        if estado["ignorados"]:
+            partes.append(plural(estado["ignorados"], "ignorado (não é PDF nem EPUB)",
+                                  "ignorados (não são PDF nem EPUB)"))
+        if estado["cancelado"] and estado["fila"]:
+            partes.append(plural(len(estado["fila"]), "não adicionado", "não adicionados")
+                          + ": importação parada")
+        if estado["epubs"]:
             partes.append("EPUB sendo preparado em segundo plano (alguns segundos)")
         C.Toast.mostrar(self, "  ·  ".join(partes) or "Nada a fazer",
-                        "ok" if novos else "info", 2600)
+                        "ok" if estado["novos"] else "info", 2600)
+
+        if estado["falhas"]:
+            # O motivo de cada falha, em vez de so "N com erro" (o detalhe
+            # ia para o console, que ninguem ve no programa instalado).
+            linhas = [f"• {self._encurtar(nome, 44)} — {motivo}"
+                      for nome, motivo in estado["falhas"][:8]]
+            if len(estado["falhas"]) > 8:
+                linhas.append(f"• e mais {len(estado['falhas']) - 8}")
+            Modais.aviso(self, "Alguns arquivos não entraram",
+                         "\n".join(linhas))
 
     def _menu_livro(self, livro):
         Modais.menu_livro(
@@ -1302,7 +1483,7 @@ class TelaEstante(ctk.CTkFrame):
         caminho = livro.get("caminho_pdf") or ""
         pasta = os.path.dirname(caminho)
         if not os.path.isdir(pasta):
-            C.Toast.mostrar(self, "Pasta indisponivel.", "erro")
+            C.Toast.mostrar(self, "Pasta indisponível.", "erro")
             return
         try:
             if sys.platform == "win32":
@@ -1315,21 +1496,30 @@ class TelaEstante(ctk.CTkFrame):
             else:
                 subprocess.Popen(["xdg-open", pasta])
         except Exception as erro:
-            C.Toast.mostrar(self, f"Nao foi possivel abrir: {erro}", "erro")
+            C.Toast.mostrar(self, f"Não foi possível abrir: {C.mensagem_erro(erro)}", "erro")
 
     def _recriar_capa(self, livro):
         caminho = livro.get("caminho_pdf") or ""
         if not os.path.exists(caminho):
             self._arquivo_ausente(livro)
             return
-        capa = self.pdf_service.extrair_capa(caminho, livro["id_livro"], forcar=True)
-        if capa:
-            # Sem gravar o caminho, um livro cuja capa apontava para um
-            # arquivo morto continuava mostrando o marcador "PDF".
-            self.banco.atualizar_metadados(
-                livro["id_livro"], livro.get("titulo") or "", livro.get("autor") or "",
-                livro.get("total_paginas") or 0, capa)
+        try:
+            capa = self.pdf_service.extrair_capa(caminho, livro["id_livro"], forcar=True)
+        except Exception as erro:
+            print(f"[Estante] Falha ao recriar a capa: {erro}")
+            capa = None
+        if not capa:
+            # Antes dizia "Capa atualizada." mesmo quando nada mudava.
+            C.Toast.mostrar(self, "Não deu para gerar a capa deste arquivo "
+                                  "(protegido ou danificado?).", "erro", 2600)
+            return
+        # Sem gravar o caminho, um livro cuja capa apontava para um
+        # arquivo morto continuava mostrando o marcador "PDF".
+        self.banco.atualizar_metadados(
+            livro["id_livro"], livro.get("titulo") or "", livro.get("autor") or "",
+            livro.get("total_paginas") or 0, capa)
         self.capas.pop(livro["id_livro"], None)
+        self.miniaturas.pop(livro["id_livro"], None)
         self.recarregar()
         C.Toast.mostrar(self, "Capa atualizada.", "ok", 1400)
 
@@ -1346,6 +1536,12 @@ class TelaEstante(ctk.CTkFrame):
                 self.banco.remover_livro(livro["id_livro"])
                 self.capas.pop(livro["id_livro"], None)
                 self.miniaturas.pop(livro["id_livro"], None)
+            # Indice, OCR e EPUB paginado sao caches do Lumina, nao o livro:
+            # o arquivo original no disco nunca e tocado.
+            restos = [(l["id_livro"], l.get("caminho_pdf")) for l in livros]
+            threading.Thread(
+                target=lambda: [apagar_caches(i, c) for i, c in restos],
+                daemon=True).start()
             if ao_concluir:
                 ao_concluir()
             self.recarregar()
@@ -1355,7 +1551,7 @@ class TelaEstante(ctk.CTkFrame):
         if len(livros) == 1:
             alvo = f"“{livros[0].get('titulo')}” sai"
         else:
-            nomes = "\n".join("• " + self._encurtar(l.get("titulo") or "Sem titulo", 48)
+            nomes = "\n".join("• " + self._encurtar(l.get("titulo") or "Sem título", 48)
                               for l in livros[:4])
             resto = f"\n• e mais {len(livros) - 4}" if len(livros) > 4 else ""
             alvo = f"{len(livros)} livros saem"
@@ -1363,7 +1559,7 @@ class TelaEstante(ctk.CTkFrame):
         Modais.confirmar(
             self, "Remover da biblioteca",
             f"{alvo} da estante junto com seus grifos, "
-            "marcadores e anotacoes.\n\nO arquivo original nao e apagado do disco.",
+            "marcadores e anotações.\n\nO arquivo original não é apagado do disco.",
             texto_ok="Remover", perigo=True, ao_confirmar=confirmar)
 
     # =====================================================================
@@ -1469,15 +1665,27 @@ class TelaEstante(ctk.CTkFrame):
         livros = self._livros_selecionados()
         if not livros:
             return
-        marcados = self.banco.marcar_como_lido([l["id_livro"] for l in livros])
+        ids = [l["id_livro"] for l in livros]
+        # Fotografia ANTES: marcar como lido leva a posicao de leitura para a
+        # ultima pagina, e um clique errado apagava onde cada livro estava.
+        antes = self.banco.posicoes_de_leitura(ids)
+        marcados = self.banco.marcar_como_lido(ids)
         sem_paginas = len(livros) - marcados
         self.limpar_selecao()
         self.recarregar()
-        mensagem = (f"{marcados} marcado(s) como lido(s)." if marcados
+        mensagem = (plural(marcados, "livro marcado como lido.",
+                           "livros marcados como lidos.") if marcados
                     else "Nenhum livro marcado.")
         if sem_paginas:
-            mensagem += f"  ·  {sem_paginas} sem contagem de paginas"
-        C.Toast.mostrar(self, mensagem, "ok" if marcados else "info", 1800)
+            mensagem += f"  ·  {sem_paginas} sem contagem de páginas"
+
+        def desfazer():
+            self.banco.restaurar_posicoes(antes)
+            self.recarregar()
+            C.Toast.mostrar(self, "Posições de leitura restauradas.", "ok", 1600)
+
+        C.Toast.mostrar(self, mensagem, "ok" if marcados else "info", 1800,
+                        acao=("Desfazer", desfazer) if marcados else None)
 
     def _ao_esc_selecao(self, evento=None):
         if not self.selecionados or getattr(self.controlador, "tela_ativa", None) != "estante":
@@ -1528,8 +1736,23 @@ class TelaEstante(ctk.CTkFrame):
             caminhos = []
         # Fora do evento: o Explorer fica esperando o drop terminar, e o
         # pedido de senha de um PDF protegido o deixaria congelado.
-        self.after(20, lambda: self.importar_arquivos(self._expandir_soltos(caminhos)))
+        self.after(20, lambda: self._importar_soltos(caminhos))
         return self._acao_dnd
+
+    def _importar_soltos(self, caminhos):
+        arquivos = self._expandir_soltos(caminhos)
+        veio_pasta = any(os.path.isdir(c) for c in caminhos)
+        if veio_pasta and len(arquivos) > LIMITE_SEM_CONFIRMAR:
+            # Soltar a pasta errada (Documentos inteiros) importava centenas
+            # de livros de uma vez, sem chance de voltar atras.
+            Modais.confirmar(
+                self, "Adicionar muitos livros?",
+                f"A pasta solta tem {len(arquivos)} livros (PDF/EPUB), contando as "
+                "subpastas. Adicionar todos à estante?",
+                texto_ok=f"Adicionar {len(arquivos)}",
+                ao_confirmar=lambda: self.importar_arquivos(arquivos))
+            return
+        self.importar_arquivos(arquivos)
 
     @staticmethod
     def _expandir_soltos(caminhos):
@@ -1561,7 +1784,7 @@ class TelaEstante(ctk.CTkFrame):
         except Exception:
             pass
         self.rodape.configure(text=f"Solte para adicionar em “{destino}”" if destino
-                              else "Solte para adicionar a estante (PDF ou EPUB)")
+                              else "Solte para adicionar à estante (PDF ou EPUB)")
 
     def _esconder_sobreposicao(self):
         if self._sobreposicao is None:
@@ -1580,8 +1803,27 @@ class TelaEstante(ctk.CTkFrame):
     # EVENTOS
     # =====================================================================
     def _ao_filtrar(self, _=None):
+        # Espera a pessoa parar de digitar: cada tecla (ate Shift e as setas)
+        # destruia e recriava todos os cartoes -- com 200 livros, segundos
+        # de janela parada por letra.
+        self._cancelar_filtro_agendado()
+        self._agendado_filtro = self.after(250, self._aplicar_filtro)
+
+    def _cancelar_filtro_agendado(self):
+        if self._agendado_filtro:
+            try:
+                self.after_cancel(self._agendado_filtro)
+            except Exception:
+                pass
+            self._agendado_filtro = None
+
+    def _aplicar_filtro(self):
+        self._agendado_filtro = None
+        texto = self.entry_filtro.get()
+        if texto == self.filtro:
+            return                         # seta, Shift, Ctrl: nada mudou
         anterior = bool(self.filtro.strip())
-        self.filtro = self.entry_filtro.get()
+        self.filtro = texto
         # Entrar ou sair do modo de busca muda o conjunto carregado do banco.
         if bool(self.filtro.strip()) != anterior:
             self.recarregar()
@@ -1589,10 +1831,133 @@ class TelaEstante(ctk.CTkFrame):
             self._desenhar_trilha()
             self._desenhar()
 
+    def _abrir_primeiro(self, _=None):
+        """Enter no filtro: aplica ja e abre o primeiro resultado."""
+        self._cancelar_filtro_agendado()
+        self._aplicar_filtro()
+        itens = self._livros_visiveis()
+        if itens and self.filtro.strip():
+            self.abrir_livro(itens[0])
+        return "break"
+
+    def _esc_no_filtro(self, _=None):
+        if self.entry_filtro.get():
+            self._limpar_filtro()
+            return "break"
+        return None
+
     def _limpar_filtro(self):
+        self._cancelar_filtro_agendado()
         self.entry_filtro.delete(0, "end")
         self.filtro = ""
         self.recarregar()
+
+    # =====================================================================
+    # ATALHOS (so com a estante na tela)
+    # =====================================================================
+    def ativar_atalhos(self):
+        """Liga os atalhos da biblioteca na janela. O main desliga ao abrir
+        um livro -- o leitor tem os seus, e os dois nao podem se misturar."""
+        self.desativar_atalhos()
+        raiz = self.winfo_toplevel()
+        self._ligacoes = {
+            "<Control-o>": lambda e: self._fora_de_campo(e, self.adicionar_livros),
+            "<Control-f>": lambda e: self._focar_filtro(),
+            "<Control-a>": lambda e: self._fora_de_campo(e, self.selecionar_todos),
+            "<Delete>": lambda e: self._fora_de_campo(e, self._remover_selecionados),
+            "<F1>": lambda e: self.abrir_atalhos(),
+        }
+        for sequencia, funcao in self._ligacoes.items():
+            raiz.bind(sequencia, funcao)
+
+    def desativar_atalhos(self):
+        raiz = self.winfo_toplevel()
+        for sequencia in self._ligacoes:
+            try:
+                raiz.unbind(sequencia)
+            except Exception:
+                pass
+        self._ligacoes = {}
+
+    def _modal_aberto(self, evento):
+        try:
+            return evento.widget.winfo_toplevel() is not self.winfo_toplevel()
+        except Exception:
+            return False
+
+    def _fora_de_campo(self, evento, acao):
+        """Atalho que nao vale dentro de um campo de texto (la, Ctrl+A e
+        Delete sao do campo) nem com um modal na frente."""
+        if self._modal_aberto(evento) or isinstance(evento.widget, tk.Entry):
+            return None
+        if getattr(self.controlador, "tela_ativa", "estante") != "estante":
+            return None
+        acao()
+        return "break"
+
+    def _focar_filtro(self):
+        if getattr(self.controlador, "tela_ativa", "estante") != "estante":
+            return None
+        self.entry_filtro.focus_set()
+        try:
+            self.entry_filtro.select_range(0, "end")
+        except Exception:
+            pass
+        return "break"
+
+    def selecionar_todos(self):
+        if not self._ordem_visivel:
+            return
+        self.selecionados = set(self._ordem_visivel)
+        for chave in self._ordem_visivel:
+            self._pintar_selecao(chave)
+        self._atualizar_barra_selecao()
+
+    def abrir_atalhos(self):
+        Modais.abrir_configuracoes(self, self.cfg, ao_mudar_tema=self.controlador.aplicar_tema,
+                                   aba="Atalhos")
+        return "break"
+
+    # =====================================================================
+    # MENU COMPACTO (sem a arvore)
+    # =====================================================================
+    def _menu_compacto(self):
+        """Pastas e ordenacao quando a arvore nao esta a vista."""
+        menu = tk.Menu(self, tearoff=0, background=T.superficie, foreground=T.texto,
+                       activebackground=T.superficie_alt, activeforeground=T.texto,
+                       font=(FONTE_UI, 10))
+        aberta = self.pastas.obter(self.pasta_atual) if isinstance(self.pasta_atual, int) \
+            else None
+        if aberta:
+            menu.add_command(label="Nova subpasta aqui",
+                             command=lambda: self._nova_pasta(aberta["id_pasta"]))
+        menu.add_command(label="Nova pasta na raiz", command=lambda: self._nova_pasta(None))
+        if aberta:
+            menu.add_separator()
+            menu.add_command(label=f"Renomear “{self._encurtar(aberta['nome'], 28)}”",
+                             command=lambda: self._renomear_pasta(aberta))
+            menu.add_command(label="Mover esta pasta…", command=lambda: self._mover_pasta(aberta))
+            menu.add_command(label="Excluir esta pasta…",
+                             command=lambda: self._excluir_pasta(aberta))
+        menu.add_separator()
+        ordem_atual = self.cfg.obter("ordenacao_estante", "Recentes")
+        submenu = tk.Menu(menu, tearoff=0, background=T.superficie, foreground=T.texto,
+                          activebackground=T.superficie_alt, activeforeground=T.texto,
+                          font=(FONTE_UI, 10))
+        for ordem in ORDENACOES:
+            submenu.add_command(label=("✓  " if ordem == ordem_atual else "     ") + ordem,
+                                command=lambda o=ordem: self._escolher_ordem(o))
+        menu.add_cascade(label="Ordenar por", menu=submenu)
+        try:
+            x = self.btn_opcoes_pasta.winfo_rootx()
+            y = self.btn_opcoes_pasta.winfo_rooty() + self.btn_opcoes_pasta.winfo_height()
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _escolher_ordem(self, ordem):
+        self.seletor_ordem.set(ordem)
+        self._ao_ordenar(ordem)
 
     def _ao_ordenar(self, valor):
         self.cfg.definir("ordenacao_estante", valor)
@@ -1615,7 +1980,10 @@ class TelaEstante(ctk.CTkFrame):
 
     def _ajustar_compacto(self):
         """Em meia tela o cabecalho perde o supérfluo e a arvore vira seletor."""
-        largura = self.winfo_width()
+        # Em unidades do CustomTkinter, nao em pixels de tela: os widgets
+        # crescem com a escala, e a 150% uma meia tela de 1920 px (640
+        # logicos) mantinha a arvore de 214 e espremia o resto.
+        largura = self.winfo_width() / (C.escala_de(self) or 1.0)
         compacto = largura < LIMIAR_COMPACTO
         if compacto == self._compacto:
             return False
@@ -1635,7 +2003,7 @@ class TelaEstante(ctk.CTkFrame):
             self.lbl_marca.pack(side="left")
             self.seletor_ordem.grid()
             self.btn_adicionar.configure(text="＋  Adicionar livro", width=150)
-            self.entry_filtro.configure(placeholder_text="Filtrar por titulo ou autor…")
+            self.entry_filtro.configure(placeholder_text="Filtrar por título ou autor…")
             self.faixa_trilha.grid()
         # Quem decide entre arvore, botao de reabrir e nada e um lugar so --
         # senao o modo compacto e o recolhimento manual se desfariam um ao
@@ -1645,4 +2013,7 @@ class TelaEstante(ctk.CTkFrame):
         return True
 
     def aplicar_tema(self):
-        self.recarregar()
+        # Escondida (o tema foi trocado no leitor), redesenhar agora e
+        # trabalho jogado fora: construir_interface recarrega ao voltar.
+        if self.winfo_ismapped():
+            self.recarregar()

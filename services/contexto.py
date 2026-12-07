@@ -280,7 +280,9 @@ def analisar(janela: Janela, perfil_livro=None, memoria=None,
         pontos[render] = pontos.get(render, 0.0) + peso
         motivos.append(motivo)
         if categoria and not sugestao.categoria:
-            sugestao.categoria = categoria
+            # Grafia da lista da estante ("Computação"): e ela que vai ao livro.
+            from configuracoes import normalizar_categoria
+            sugestao.categoria = normalizar_categoria(categoria)
         if linguagem and not sugestao.linguagem:
             sugestao.linguagem = linguagem
 
@@ -299,7 +301,7 @@ def analisar(janela: Janela, perfil_livro=None, memoria=None,
     # --- nivel 1c: assunto no titulo (vale para navegador, video, PDF)
     for expressao, render, categoria, linguagem in PISTAS_TITULO:
         if re.search(expressao, titulo, re.IGNORECASE):
-            somar(render, 0.30, "assunto no titulo da janela", categoria,
+            somar(render, 0.30, "assunto no título da janela", categoria,
                   linguagem or "")
             break
 
@@ -308,7 +310,7 @@ def analisar(janela: Janela, perfil_livro=None, memoria=None,
         render_livro = getattr(perfil_livro, "tipo_renderizacao", "")
         if render_livro:
             reforco = 0.35 if render_livro in pontos else 0.20
-            somar(render_livro, reforco, "conteudo do livro")
+            somar(render_livro, reforco, "conteúdo do livro")
             if not sugestao.linguagem:
                 linguagens = getattr(perfil_livro, "linguagens", None) or []
                 if linguagens:
@@ -321,7 +323,7 @@ def analisar(janela: Janela, perfil_livro=None, memoria=None,
     if memoria is not None:
         aprendido = memoria.preferido(processo, sugestao.categoria)
         if aprendido:
-            somar(aprendido, 0.50, "sua escolha anterior nesta situacao")
+            somar(aprendido, 0.50, "sua escolha anterior nesta situação")
 
     # --- nivel 4a: o CONTEUDO lido da janela ao lado.
     #
@@ -334,7 +336,7 @@ def analisar(janela: Janela, perfil_livro=None, memoria=None,
         assunto, _forca = classificar_texto(texto_tela, RENDERIZACOES_CONHECIDAS)
         if assunto:
             pontos[assunto] = pontos.get(assunto, 0.0) + _PESO_TELA
-            motivos.append("conteudo da janela ao lado")
+            motivos.append("conteúdo da janela ao lado")
             sugestao.leu_tela = True
 
     if not pontos:
@@ -716,12 +718,12 @@ def cores_da_janela_ao_lado(retangulo_proprio=None):
     """
     vizinha = janela_vizinha(retangulo_proprio)
     if not vizinha:
-        return None, "Nenhuma outra janela visivel ao lado."
+        return None, "Nenhuma outra janela visível ao lado."
     _alca, retangulo, titulo = vizinha
     area = _recortar_fora(retangulo, retangulo_proprio)
     cores = amostrar_cores(area)
     if not cores:
-        return None, f"Nao consegui ler cores uteis de “{titulo[:40]}”."
+        return None, f"Não consegui ler cores úteis de “{titulo[:40]}”."
     return cores, titulo
 
 
@@ -911,7 +913,10 @@ class Memoria:
 
     @staticmethod
     def _chave(processo, categoria):
-        return f"{(processo or '?').lower()}|{(categoria or '').lower()}"
+        # Sem acento: a memoria gravada antes da 2.5 ("computacao") continua
+        # valendo para a categoria escrita como agora ("Computação").
+        from configuracoes import _sem_acento
+        return f"{(processo or '?').lower()}|{_sem_acento(categoria or '').lower()}"
 
     def registrar(self, processo, categoria, render):
         if not render:

@@ -33,7 +33,7 @@ def _separar_lista(resposta: str) -> list:
 
 def _separar_cards(resposta: str) -> list:
     blocos = [b.strip() for b in re.split(r"\n\s*\n", resposta or "") if b.strip()]
-    return blocos or ["Nao foi possivel gerar flashcards."]
+    return blocos or ["Não foi possível gerar flashcards."]
 
 
 class _ProvedorHTTP(AIProvider):
@@ -46,20 +46,20 @@ class _ProvedorHTTP(AIProvider):
 
     def summarize(self, text):
         return self._call(
-            "Voce e um tutor de estudos. Resuma o texto abaixo em portugues do Brasil, "
-            "em 3 a 5 topicos curtos comecando com '•'. Foque nas ideias centrais.\n\n"
+            "Você é um tutor de estudos. Resuma o texto abaixo em português do Brasil, "
+            "em 3 a 5 tópicos curtos começando com '•'. Foque nas ideias centrais.\n\n"
             f"{_cortar(text)}")
 
     def keywords(self, text):
         resposta = self._call(
             "Liste de 5 a 7 conceitos-chave do texto abaixo, separados por virgula. "
-            "Responda apenas com a lista, sem numeracao nem explicacao.\n\n"
+            "Responda apenas com a lista, sem numeração nem explicação.\n\n"
             f"{_cortar(text)}")
         return _separar_lista(resposta)
 
     def flashcards(self, text):
         resposta = self._call(
-            "Crie 4 flashcards de estudo sobre o texto abaixo, em portugues do Brasil. "
+            "Crie 4 flashcards de estudo sobre o texto abaixo, em português do Brasil. "
             "Formato exato, separando cada card por uma linha em branco:\n"
             "P: <pergunta>\nR: <resposta>\n\n"
             f"{_cortar(text)}")
@@ -67,9 +67,9 @@ class _ProvedorHTTP(AIProvider):
 
     def explain(self, text):
         return self._call(
-            "Explique o texto abaixo em portugues simples, como se fosse para alguem "
+            "Explique o texto abaixo em português simples, como se fosse para alguém "
             "que esta vendo o assunto pela primeira vez. Use analogias quando ajudar "
-            "e no maximo 2 paragrafos.\n\n"
+            "e no máximo 2 parágrafos.\n\n"
             f"{_cortar(text)}")
 
     def ask_question(self, text, question):
@@ -80,8 +80,8 @@ class _ProvedorHTTP(AIProvider):
         resposta de leitura. O unico teto que ele respeita e o do parametro.
         """
         return self._call(
-            "Responda a pergunta usando SOMENTE as informacoes do texto "
-            "fornecido. Se a resposta nao estiver no texto, diga isso "
+            "Responda a pergunta usando SOMENTE as informações do texto "
+            "fornecido. Se a resposta não estiver no texto, diga isso "
             "claramente.\n\n"
             f"Pergunta: {question}\n\nTexto:\n{_cortar(text)}",
             limite=260)
@@ -96,8 +96,8 @@ class _ProvedorHTTP(AIProvider):
         iguais sobre uma classe que nao existe.
         """
         return self._call(
-            "Responda de forma direta e pratica, em portugues, em no maximo "
-            "8 linhas. Se nao tiver certeza, diga que nao tem certeza.\n\n"
+            "Responda de forma direta e prática, em português, em no máximo "
+            "8 linhas. Se não tiver certeza, diga que não tem certeza.\n\n"
             f"Pergunta: {question}")
 
     def classificar(self, pergunta):
@@ -117,7 +117,7 @@ class _ProvedorHTTP(AIProvider):
 # nome pode ser digitado no campo "Outro" (fica em "modelo_<provedor>").
 MODELOS = {
     "Claude": [
-        ("claude-haiku-5-5", "Haiku 5.5 — rapido e barato"),
+        ("claude-haiku-5-5", "Haiku 5.5 — rápido e barato"),
         ("claude-sonnet-5-5", "Sonnet 5.5 — equilibrio"),
         ("claude-opus-5-5", "Opus 5.5 — o mais capaz"),
     ],

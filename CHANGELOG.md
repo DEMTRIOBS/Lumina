@@ -1,5 +1,130 @@
 # Changelog
 
+## 2.5 — 2026-12-07
+
+### Revisão de usabilidade (heurísticas de Nielsen aplicadas ao app todo)
+- **Desfazer em vez de confirmar:** remover grifo, remover marcador e marcar
+  como lido mostram um aviso "… · Ctrl+Z desfaz". Remover só um pedaço de
+  um grifo (selecione o trecho) corta o grifo e mantém o resto.
+- **O app diz o que está fazendo:** abrir um livro mostra "Abrindo “…”" com
+  cursor de espera; o rodapé avisa "indexando 40%" e o OCR em andamento; a
+  importação mostra o progresso livro a livro.
+- **Reconhecer em vez de decorar:** F1 abre a lista de atalhos; o menu "⋯"
+  mostra o atalho de cada ação; botões ganharam dicas.
+- **Prevenção de erro:** Enter não confirma mais ações destrutivas; arquivos
+  de segredo (.env, chaves, credenciais) nunca são enviados à IA pela
+  integração com o VS Code.
+- **Mensagens de erro em português de gente**, com o que aconteceu e o que
+  tentar ("sem permissão — o arquivo pode estar aberto em outro programa"),
+  no lugar do texto técnico.
+- Contraste mínimo de 4,5:1 (WCAG AA) para o texto em todos os temas.
+- Ortografia revisada em toda a interface; contagens com concordância
+  ("1 livro", "4 livros" em vez de "livro(s)"); o modo de virada se chama
+  "Rolagem contínua".
+
+### Leitura
+- Margens e coluna proporcionais à janela; a justificação não abre mais
+  buracos em colunas estreitas e não deixa a última palavra cair sozinha.
+- Copiar texto justificado não leva mais TABs junto.
+- Busca: a ocorrência atual tem destaque próprio, e F3 anda de ocorrência em
+  ocorrência na mesma página (antes o contador andava com a tela parada).
+  Ctrl+F com a barra aberta não a fecha; fechar devolve o foco ao texto.
+- No fim do livro, as últimas páginas curtas contam: rolar até o fim chega a
+  "Última página" e 100%, e saltar para uma delas não marca a anterior.
+- Grifos e posição salva ficam presos ao texto do livro: ligar numeração de
+  código, recolher artigos ou esconder imagens não os desloca mais.
+- Sumário destaca o capítulo em que você está e rola até ele; abas extras do
+  painel num seletor "Mais deste livro…".
+- Abrir um cartão da revisão leva ao livro e Alt+← volta aonde você estava.
+- Ctrl+roda do mouse e Ctrl+0 ajustam o tamanho da letra; o rodapé mostra
+  "menos de 1 min" e "N pág. restantes" quando faz mais sentido.
+
+### Responsividade
+- Janela estreita: a barra do leitor recolhe as ações secundárias no "⋯" e
+  só um painel lateral fica aberto por vez abaixo de 960 px.
+- Sliders de tipografia redesenham uma vez ao soltar, não a cada pixel.
+- Troca de página não reconstrói o sumário; medidas de texto e imagens
+  ficam em cache; a detecção de quadros (HQ) ficou ~25× mais rápida.
+- Abrir vários EPUBs de uma vez não trava mais a estante; a narração não
+  segura a interface ao buscar vozes.
+
+### Segurança
+- Chaves de API gravadas cifradas (DPAPI do Windows).
+- Atualizador e download da IA local conferem o SHA-256 publicado; download
+  interrompido de outra versão é descartado em vez de emendado.
+
+### Estante
+- Remover livro apaga também índice, cache de OCR e sumário montado.
+- Posições de leitura salvas ao fechar o app; contagem de livros e pastas no
+  rodapé; janela de configurações com aba de atalhos.
+
+### Correções
+- IA: o provedor local só é carregado quando os da nuvem falham; livro
+  escaneado sem texto recebe mensagem clara em vez de "não encontrei".
+- Consulta ao dicionário não estoura mais o limite do serviço com termos
+  longos; trocar de livro limpa barra de seleção, popover e destaques.
+
+### Sumario para todo livro
+- PDF sem sumario embutido (escaneado, convertido, boa parte dos de editora)
+  mostrava "Este livro nao traz indice". Agora o Lumina le o sumario
+  IMPRESSO nas primeiras paginas e acha a pagina certa de cada entrada --
+  a numeracao impressa nao bate com a do PDF (capa e pre-textuais vem
+  antes), entao o deslocamento e descoberto pelo numero de pagina na margem
+  ou pelo proprio titulo encontrado no texto.
+- Sem sumario impresso, ele e montado em segundo plano a partir dos titulos
+  que o motor reconhece no livro inteiro, e aparece no painel quando fica
+  pronto. Tudo fica guardado em disco: so e montado uma vez por livro.
+- O painel diz de onde o sumario veio ("Montado a partir do sumario
+  impresso" / "dos titulos"), e o indice de busca usa os mesmos capitulos.
+
+### Notas de rodape clicaveis
+- A chamada de nota ("Norman¹") vira link: um clique abre a nota numa caixa
+  ao lado da frase, sem rolar ate o pe da pagina e voltar procurando onde
+  estava. Vale para o sobrescrito marcado no PDF e para o numero miudo do
+  OCR; numero pequeno sem nota correspondente (expoente, "m²") nao vira link.
+
+### Correcao do texto do OCR com o vocabulario do proprio livro
+- Trocas tipicas do OCR -- "dc" por "de", "cm" por "em", "urn" por "um",
+  "sofiware", "hugs", "Huxo" (fluxo) -- sao corrigidas quando a forma certa
+  e muito mais frequente NO LIVRO. "10 cm", siglas ("DC") e palavras reais
+  que virariam outra ("urna", "em torno", "cache hit") ficam como estao.
+- "sâo"/"nâo", "poderíam" e "0 usuario" no comeco da frase sao corrigidos;
+  palavra que perdeu o hifen na quebra ("estrutu rada") e juntada.
+- Titulo de secao cujo numero o OCR comeu ou entortou recebe o numero do
+  sumario ("O design centrado no usuario" -> "1.1 O design...").
+- Pagina so de imagem (abertura de capitulo, ilustracao) nesses livros
+  aparece como imagem, sem passar de novo pelo OCR e sem aviso.
+
+### Sugestao de modo pelo contexto
+- Aceitar a sugestao ("voce esta com o VS Code aberto: modo Programacao?")
+  vale so para esta leitura. Antes ela ia direto para o livro -- um livro de
+  UX lido com o editor aberto ao lado ficava para sempre em Programacao. O
+  botao "Manter neste livro" guarda a escolha quando ela e para valer.
+
+### Correcoes
+- Copia do banco na primeira execucao fechava a conexao so na coleta de lixo.
+
+### Escaneados que ja vem com o texto do OCR (ABBYY, Acrobat, OCRmyPDF)
+O PDF traz a foto de cada pagina e, por baixo, o texto reconhecido. Nessa
+camada cada LINHA e um bloco e o tamanho da letra oscila palavra a palavra
+(14 / 19 / 15 pt na mesma linha) -- o motor tomava paragrafos por titulo,
+citacoes por nota de rodape e partia as frases no meio. Agora o Lumina
+reconhece a camada (foto da pagina inteira + tamanho oscilando, ou o
+programa de OCR nos metadados) e:
+- mede cada linha pela mediana das palavras, nao pela maior;
+- junta as linhas em paragrafos pela geometria e separa pelo recuo, pela
+  troca de fonte (corpo, citacao, titulo) e pelo passo entre linhas;
+- reconhece titulos de secao, inclusive de duas linhas, e limpa o lixo do
+  OCR no numero ("ti O design" -> "O design", "34 Metas" -> "3.4 Metas");
+- citacao longa em letra menor sai como citacao, inteira, mesmo em itens;
+- figura que so existe dentro da foto da pagina e recortada e aparece no
+  lugar certo; o texto que o OCR leu DENTRO da ilustracao sai do fluxo;
+- credito de foto escrito de lado, simbolos soltos e caixa de linha
+  "inchada" pelo OCR nao embaralham mais a leitura;
+- sumario volta a ter uma entrada por linha; "empregando-" + "-se" vira
+  "empregando-se"; "p. 133)" no comeco da linha nao vira item de lista.
+- O livro e classificado pelo que e (prosa), e nao mais como "tecnico".
+
 ## 2.4 — 2026-11-17
 
 ### Livros escaneados viram texto

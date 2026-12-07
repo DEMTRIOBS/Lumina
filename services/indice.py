@@ -804,6 +804,19 @@ class IndiceLivro:
         return [chave for chave, _v in ordenados[:limite * 2]]
 
     # ------------------------------------------------------- busca unificada
+    def _textos_normais(self):
+        """O texto de cada bloco ja normalizado, calculado uma vez so.
+
+        A busca do Ctrl+F roda a cada tecla; renormalizar milhares de blocos
+        em cada uma delas era o grosso do custo num livro grande.
+        """
+        marca = (len(self.blocos), self.blocos[-1].id if self.blocos else -1)
+        cache = getattr(self, "_cache_normais", None)
+        if cache is None or cache[0] != marca:
+            cache = (marca, [_normalizar(b.texto) for b in self.blocos])
+            self._cache_normais = cache
+        return cache[1]
+
     def buscar_unificado(self, consulta, quantos=60):
         """A busca do Ctrl+F: literal, por conceito e expandida, num resultado.
 
@@ -830,7 +843,8 @@ class IndiceLivro:
         # palavra de passagem, e a definicao vinha depois.
         relevancia = {b.id: s for b, s in self.buscar(consulta, quantos * 3)}
 
-        literais = [b for b in self.blocos if alvo in _normalizar(b.texto)]
+        literais = [b for b, normal in zip(self.blocos, self._textos_normais())
+                    if alvo in normal]
         literais.sort(key=lambda b: (relevancia.get(b.id, 0.0),
                                      _define_algum(b, [alvo])), reverse=True)
         for bloco in literais[:quantos]:
@@ -916,7 +930,10 @@ class IndiceLivro:
             indice.blocos = [BlocoIndice(**b) for b in dados.get("blocos") or []]
             indice.invertido = {t: {int(i): n for i, n in ocor.items()}
                                 for t, ocor in (dados.get("invertido") or {}).items()}
-            return indice if indice.blocos else None
+            # Concluido e vazio e uma resposta valida: livro escaneado, sem
+            # texto embutido. Recusar o cache fazia o livro ser reindexado (e
+            # o sumario remontado) a cada abertura, para chegar no mesmo zero.
+            return indice if (indice.blocos or indice.concluido) else None
         except Exception as erro:
             print(f"[Indice] Falha ao carregar: {erro}")
             return None
@@ -960,7 +977,10 @@ def construir(documento, id_livro, ao_progredir=None, cancelar=None,
     total = len(documento)
     indice.total_paginas = total
     try:
-        indice.definir_capitulos(documento.get_toc())
+        # Sem sumario embutido, o impresso/montado: as respostas citam o
+        # capitulo tambem nos livros escaneados.
+        from services import sumario
+        indice.definir_capitulos(sumario.obter(documento))
     except Exception:
         pass
 
