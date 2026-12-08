@@ -12,7 +12,7 @@
   var CHAVE_POSICOES = "lumina.posicoes";
   var PADROES = { tema: "auto", tam: 17, linha: 1.6, fonte: "serifa", justificar: false,
                   hifenizar: null, margem: "media", paragrafo: "medio", modo: "rolagem",
-                  brilho: 0, ritmo: 1, ordem: "recentes", pasta: "todas" };
+                  brilho: 0, ritmo: 1, ordem: "recentes", pasta: "todas", telaAcesa: false };
   var TAM_MIN = 13, TAM_MAX = 32, LINHA_MIN = 1.2, LINHA_MAX = 2.2;
   var FONTES = { serifa: "var(--serifa)", sem: "var(--sem-serifa)",
                  estreita: "var(--estreita)", mono: "var(--maquina)" };
@@ -110,16 +110,24 @@
   }
 
   function ErroApi(mensagem, status) { this.message = mensagem; this.status = status || 0; }
+  function nada() { /* de proposito */ }
+
+  /* Respostas que nao vem do Lumina: o tunel caiu e quem responde e a
+     Cloudflare (530 e 52x), ou um intermediario sem destino (502, 504).
+     Para o leitor e o mesmo que nao ter resposta (status 0). */
+  function computadorFora(status) {
+    return status === 530 || (status >= 520 && status <= 527) || status === 502 || status === 504;
+  }
 
   function api(caminho, opcoes) {
     var pedido = Object.assign({ credentials: "same-origin", cache: "no-store" }, opcoes || {});
     return fetch(caminho, pedido).then(function (resposta) {
+      if (computadorFora(resposta.status)) throw new ErroApi(SEM_CONEXAO, 0);
       return resposta.json().catch(function () { return null; }).then(function (dados) {
         if (resposta.status === 403 && dados && dados.motivo && dados.motivo !== "barrado") {
-          // Este aparelho perdeu o acesso (removido no computador ou
-          // bloqueado): a pagina "conectar" explica e le o QR code de novo.
-          location.reload();
+          perdeuOAcesso(dados.motivo);
         }
+        computadorRespondeu();
         if (!resposta.ok) {
           throw new ErroApi((dados && dados.erro) || ("O Lumina respondeu com o erro " +
                             resposta.status + "."), resposta.status);
@@ -128,7 +136,19 @@
       });
     }, function () {
       throw new ErroApi(SEM_CONEXAO, 0);
+    }).catch(function (erro) {
+      if (!erro.status) computadorCalou();
+      throw erro;
     });
+  }
+
+  /* Este aparelho perdeu o acesso (removido no computador ou bloqueado): a
+     pagina "conectar" explica e le o QR code de novo. Removido ou bloqueado,
+     o que estava baixado no celular sai junto, antes de mais nada. */
+  function perdeuOAcesso(motivo) {
+    function recarregar() { location.reload(); }
+    if (motivo === "removido" || motivo === "reuso") apagarGuardados().then(recarregar, recarregar);
+    else recarregar();
   }
 
   // =============================================================== APARELHO
@@ -160,15 +180,37 @@
         : "A chave dele troca sozinha, a cada hora de uso.";
       $("este-aparelho-texto").textContent = texto;
       caixa.hidden = false;
-    }, function () { caixa.hidden = true; });
+    }, function () {
+      // Sem o computador, com livros baixados: o botao de desconectar tem de
+      // continuar a mao (e ele que apaga o que esta guardado no celular).
+      caixa.hidden = !(F.fora && temBaixados());
+      if (!caixa.hidden) {
+        $("este-aparelho-texto").textContent = "O computador não está respondendo. Os livros " +
+          "baixados continuam neste celular até você removê-los ou desconectar o aparelho.";
+      }
+    });
   }
 
   function sairDoAparelho() {
+    var guardado = temBaixados() || F.fila.length > 0;
     if (!window.confirm("Desconectar este aparelho do Lumina? Para voltar a ler aqui " +
-                        "será preciso ler de novo o QR code no computador.")) return;
+                        "será preciso ler de novo o QR code no computador." +
+                        (guardado ? " Os livros baixados neste celular serão apagados" +
+                                    (F.fila.length ? ", e o que ainda não foi enviado ao computador se perde." : ".")
+                                  : ""))) return;
     api("/api/aparelho/sair", { method: "POST" }).then(function () {
-      location.reload();
-    }, function (erro) { avisar(erro.message); });
+      function recarregar() { location.reload(); }
+      apagarGuardados().then(recarregar, recarregar);
+    }, function (erro) {
+      if (erro.status || !guardado) { avisar(erro.message); return; }
+      // O computador nao respondeu: da para limpar o celular, mas o aparelho
+      // continua na lista de la ate alguem tira-lo.
+      if (!window.confirm("O computador não respondeu. Apagar mesmo assim tudo o que está " +
+                          "guardado neste celular? O aparelho continuará na lista do Lumina " +
+                          "do computador até ser removido lá, em “Ler no celular”.")) return;
+      function conectar() { location.href = "/conectar.html"; }
+      apagarGuardados().then(conectar, conectar);
+    });
   }
 
   // ================================================================== AVISO
@@ -190,8 +232,768 @@
   }
   function esconderAviso() { clearTimeout(timerAviso); $("aviso").hidden = true; }
 
+  // ====================================================== SEM O COMPUTADOR
+  /* Livros baixados para ler com o computador desligado ou fora de alcance.
+     So onde o navegador deixa (https, ou o atalho instalado por https): pelo
+     Wi-Fi de casa, em http, nao ha onde guardar.
+
+     Tudo fica no armazenamento do proprio navegador (Cache Storage), em dois
+     guardados que o sw.js tambem conhece:
+       lumina-casca-v1   o leitor em si (esta pagina, o app.js, o app.css)
+       lumina-livros-v1  as paginas e figuras de cada livro baixado, a lista
+                         dos baixados (URL_INDICE) e o que foi feito sem o
+                         computador e espera para ser enviado (URL_FILA)
+     Nada entra ali de passagem: so o que a pessoa mandou baixar. E tudo sai
+     de uma vez quando o aparelho perde o acesso ou e desconectado. */
+  var CACHE_CASCA = "lumina-casca-v1", CACHE_LIVROS = "lumina-livros-v1";
+  var URL_INDICE = "/_lumina/baixados", URL_FILA = "/_lumina/fila";
+  var PAGINAS_POR_PACOTE = 6;                       // o teto do servidor por pedido
+  var LIMITE_BAIXADOS = 1024 * 1024 * 1024;         // 1 GB, somando todos os livros
+  var MAX_SEGUNDOS_POR_AVISO = 300;                 // o teto do servidor por aviso de leitura
+  var SONDA_A_CADA = 20000;
+  var podeBaixar = !!(window.isSecureContext && window.caches && "serviceWorker" in navigator);
+  var F = { fora: false,          // o computador nao responde e ha livros baixados
+            indice: {},           // id -> { id, titulo, autor, paginas, pagina, formato, capa, bytes, quando }
+            fila: [],             // [{ t: posicao|marcador|grifo|nota, id, d: corpo do pedido, q: quando }]
+            baixando: null, sincronizando: false, apagado: false, sonda: 0,
+            guardiao: null, cascaFeita: false };
+  var escrita = Promise.resolve();                  // gravacoes em fila: uma de cada vez
+  var contadorFora = 0;
+
+  function lerJsonGuardado(endereco) {
+    if (!podeBaixar) return Promise.resolve(null);
+    // caches.has antes: caches.open criaria um guardado vazio so por olhar.
+    return caches.has(CACHE_LIVROS).then(function (tem) {
+      if (!tem) return null;
+      return caches.open(CACHE_LIVROS).then(function (cache) { return cache.match(endereco); })
+        .then(function (resposta) { return resposta ? resposta.json() : null; });
+    }).catch(function () { return null; });
+  }
+
+  /* Guarda `dados` em JSON sob `endereco`; devolve o tamanho em bytes. */
+  function gravarJsonGuardado(endereco, dados) {
+    if (F.apagado) return Promise.reject(new ErroApi("Os livros baixados foram apagados.", -2));
+    var corpo = new Blob([JSON.stringify(dados)], { type: "application/json" });
+    return caches.open(CACHE_LIVROS).then(function (cache) {
+      return cache.put(endereco, new Response(corpo, {
+        headers: { "Content-Type": "application/json; charset=utf-8" } }));
+    }).then(function () { return corpo.size; });
+  }
+
+  function guardarEstado(endereco, dados) {
+    if (!podeBaixar) return Promise.resolve();
+    escrita = escrita.then(function () {
+      return F.apagado ? null : gravarJsonGuardado(endereco, dados);
+    }).catch(nada);                                 // sem espaco ou armazenamento bloqueado
+    return escrita;
+  }
+  function gravarIndice() { return guardarEstado(URL_INDICE, F.indice); }
+  function gravarFila() { return guardarEstado(URL_FILA, F.fila); }
+
+  function carregarGuardados() {
+    return Promise.all([lerJsonGuardado(URL_INDICE), lerJsonGuardado(URL_FILA)]).then(function (lidos) {
+      if (lidos[0] && typeof lidos[0] === "object" && !Array.isArray(lidos[0])) F.indice = lidos[0];
+      if (Array.isArray(lidos[1])) F.fila = lidos[1];
+    }).catch(nada);
+  }
+
+  function baixado(id) { return Object.prototype.hasOwnProperty.call(F.indice, id); }
+  function listaDeBaixados() { return Object.keys(F.indice).map(function (id) { return F.indice[id]; }); }
+  function temBaixados() { return Object.keys(F.indice).length > 0; }
+  function totalBaixado() {
+    return listaDeBaixados().reduce(function (soma, item) { return soma + (Number(item.bytes) || 0); }, 0);
+  }
+  function temNaFila(id) { return F.fila.some(function (op) { return op.id === id; }); }
+  function posicaoNaFila(id) {
+    for (var i = 0; i < F.fila.length; i++) if (F.fila[i].t === "posicao" && F.fila[i].id === id) return F.fila[i];
+    return null;
+  }
+  function caminhoDoLivro(id) { return "/api/livro/" + encodeURIComponent(id); }
+  function caminhoDaCapa(id) { return "/api/capa/" + encodeURIComponent(id); }
+
+  function tamanhoLegivel(bytes) {
+    if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(1).replace(".", ",") + " GB";
+    if (bytes >= 1048576) return Math.round(bytes / 1048576) + " MB";
+    return Math.max(1, Math.round(bytes / 1024)) + " KB";
+  }
+
+  function ehGuardado(nome) { return nome.indexOf("lumina-livros") === 0 || nome.indexOf("lumina-casca") === 0; }
+
+  /* Apaga TUDO o que este aparelho guardou: os livros baixados, o leitor e
+     o que esperava para ser enviado. E o que acontece quando o aparelho sai
+     da lista do computador, e bloqueado ou a pessoa o desconecta. */
+  function apagarGuardados() {
+    F.indice = {};
+    F.fila = [];
+    F.apagado = true;
+    if (F.baixando) F.baixando.cancelado = true;
+    try { localStorage.removeItem(CHAVE_POSICOES); } catch (erro) { /* sem armazenamento */ }
+    if (!window.caches) return Promise.resolve();
+    escrita = escrita.then(function () { return caches.keys(); }).then(function (nomes) {
+      return Promise.all(nomes.filter(ehGuardado).map(function (nome) { return caches.delete(nome); }));
+    }).catch(nada);
+    return escrita;
+  }
+
+  // ------------------------------------------- o computador sumiu / voltou
+  /* Chamado pelo api() a cada pedido sem resposta. So muda alguma coisa se
+     ha livro baixado: sem nenhum, vale o comportamento de sempre (mensagem
+     de erro, pagina "conectar"). */
+  function computadorCalou() {
+    if (F.fora || !temBaixados()) return;
+    F.fora = true;
+    refletirFora();
+    if (!$("tela-estante").hidden) { mostrarBaixadosNaEstante(); carregarAparelho(); }
+    agendarSonda();
+  }
+
+  /* Chamado pelo api() a cada resposta do Lumina. */
+  function computadorRespondeu() {
+    if (F.fora) {
+      F.fora = false;
+      clearTimeout(F.sonda);
+      refletirFora();
+      avisar("O computador voltou a responder.", { duracao: 2600 });
+      setTimeout(function () {
+        if (!$("tela-estante").hidden) { carregarEstante(); carregarAparelho(); }
+        else if (L.ativo) { pedirVisiveis(); if (!F.fila.length) carregarMarcacoes(); }
+      }, 0);
+    }
+    if (F.fila.length && !F.sincronizando) setTimeout(sincronizar, 0);
+  }
+
+  function refletirFora() {
+    if (!document.body) return;
+    document.body.classList.toggle("fora", F.fora);
+    $("faixa-fora").hidden = !F.fora;
+    refletirRevisao();
+    refletirBaixados();
+  }
+
+  function agendarSonda() {
+    clearTimeout(F.sonda);
+    if (!F.fora) return;
+    F.sonda = setTimeout(function () {
+      if (document.hidden) agendarSonda(); else sondar();
+    }, SONDA_A_CADA);
+  }
+  /* Pergunta ao computador se ele voltou (a resposta passa pelo api()). */
+  function sondar() {
+    if (!F.fora) return Promise.resolve();
+    clearTimeout(F.sonda);
+    return api("/api/aparelho").then(nada, nada).then(agendarSonda);
+  }
+
+  /* A estante de quem esta sem o computador: so os livros baixados, com a
+     pagina em que a leitura parou NESTE aparelho. */
+  function mostrarBaixadosNaEstante() {
+    E.assinatura = "";
+    E.soBaixados = true;
+    E.pastas = [];
+    E.revisao = 0;
+    E.livros = listaDeBaixados().map(function (item) {
+      var total = item.paginas | 0, pagina = limitar(item.pagina | 0, 0, Math.max(0, total - 1));
+      return { id: item.id, titulo: item.titulo, autor: item.autor || "", paginas: total, pagina: pagina,
+               progresso: total > 1 ? Math.min(1, (pagina + 1) / total) : 0,
+               capa: item.capa || null, formato: item.formato || "pdf", fixado: false,
+               acesso: String(item.visto || item.quando || 0), minutos: 0, pasta: null,
+               _busca: semAcento(item.titulo + " " + (item.autor || "")) };
+    });
+    E.livros.sort(function (a, b) { return Number(b.acesso) - Number(a.acesso); });
+    montarSeletorDePastas();
+    refletirRevisao();
+    if (!$("tela-estante").hidden) desenharEstante();
+  }
+
+  /* Com a estante do computador na mao: livro baixado que saiu da biblioteca
+     de la sai daqui tambem; os demais acompanham titulo e pagina. */
+  function conferirBaixados(livros) {
+    if (!temBaixados()) return;
+    var naEstante = {}, mudou = false;
+    livros.forEach(function (livro) { naEstante[livro.id] = livro; });
+    listaDeBaixados().forEach(function (item) {
+      var livro = naEstante[item.id];
+      if (!livro) { removerBaixado(item.id, true); return; }
+      var pagina = posicaoNaFila(item.id) ? item.pagina : livro.pagina;
+      if (item.titulo !== livro.titulo || item.autor !== livro.autor || item.pagina !== pagina) {
+        item.titulo = livro.titulo; item.autor = livro.autor; item.pagina = pagina;
+        mudou = true;
+      }
+    });
+    if (mudou) gravarIndice();
+    // O leitor guardado acompanha a versao do Lumina (uma vez por abertura).
+    if (!F.cascaFeita && temBaixados()) { F.cascaFeita = true; guardarCasca().catch(nada); }
+  }
+
+  // ------------------------------------------------------- baixar um livro
+  function emLotes(itens, tamanho, fazer) {
+    var proximo = 0;
+    function lote() {
+      if (proximo >= itens.length) return Promise.resolve();
+      var parte = itens.slice(proximo, proximo + tamanho);
+      proximo += tamanho;
+      return Promise.all(parte.map(function (item) { return fazer(item); })).then(lote);
+    }
+    return lote();
+  }
+
+  /* O pacote (pedido de ate 6 paginas) em que a pagina `n` foi guardada. */
+  function enderecoDoPacote(id, n, total) {
+    var de = n - n % PAGINAS_POR_PACOTE;
+    return caminhoDoLivro(id) + "/paginas?de=" + de + "&ate=" + (Math.min(de + PAGINAS_POR_PACOTE, total) - 1);
+  }
+
+  /* As paginas `de`..`ate` de um livro baixado, no formato do servidor. */
+  function paginasGuardadas(id, de, ate, total) {
+    var enderecos = [];
+    for (var n = de; n <= ate; n++) {
+      var endereco = enderecoDoPacote(id, n, total);
+      if (enderecos.indexOf(endereco) < 0) enderecos.push(endereco);
+    }
+    return Promise.all(enderecos.map(function (endereco) { return lerJsonGuardado(endereco); }))
+      .then(function (pacotes) {
+        var paginas = [];
+        pacotes.forEach(function (pacote) {
+          if (!pacote) throw new ErroApi("Esta parte do livro não está guardada no celular. " + SEM_CONEXAO, 0);
+          (pacote.paginas || []).forEach(function (pagina) {
+            if (pagina.n >= de && pagina.n <= ate) paginas.push(pagina);
+          });
+        });
+        return { paginas: paginas };
+      });
+  }
+
+  /* As paginas para o leitor: do computador enquanto ele responde; de um
+     livro baixado, do celular quando nao. */
+  function obterPaginas(id, de, ate, total) {
+    if (F.fora && baixado(id)) return paginasGuardadas(id, de, ate, total);
+    return api(caminhoDoLivro(id) + "/paginas?de=" + de + "&ate=" + ate).catch(function (erro) {
+      if (erro.status || !baixado(id)) throw erro;
+      return paginasGuardadas(id, de, ate, total);
+    });
+  }
+
+  /* Os dados do livro (titulo, total de paginas, sumario): idem. */
+  function obterLivro(id) {
+    function guardado(erro) {
+      return lerJsonGuardado(caminhoDoLivro(id)).then(function (meta) {
+        if (!meta) throw erro;
+        meta.pagina = F.indice[id].pagina | 0;       // onde a leitura parou NESTE aparelho
+        meta.guardado = true;
+        return meta;
+      });
+    }
+    if (F.fora && baixado(id)) return guardado(new ErroApi(SEM_CONEXAO, 0));
+    return api(caminhoDoLivro(id)).catch(function (erro) {
+      if (erro.status || !baixado(id)) throw erro;
+      return guardado(erro);
+    });
+  }
+
+  /* Guarda o leitor em si, para o aplicativo abrir sem o computador. O
+     bilhete do atalho (que vale uma chave nova) sai da copia. */
+  function guardarCasca() {
+    if (!podeBaixar || F.apagado) return Promise.resolve();
+    return fetch("/", { credentials: "same-origin", cache: "no-store" }).then(function (resposta) {
+      if (!resposta.ok) throw new ErroApi(SEM_CONEXAO, 0);
+      return resposta.text().then(function (html) {
+        html = html.replace(/(\/manifest\.webmanifest)\?i=[^"]*/, "$1");
+        var cabecalhos = { "Content-Type": "text/html; charset=utf-8" };
+        var regras = resposta.headers.get("Content-Security-Policy");
+        if (regras) cabecalhos["Content-Security-Policy"] = regras;
+        var arquivos = [], achado, padrao = /(?:src|href)="(\/[^"\/][^"]*)"/g;
+        while ((achado = padrao.exec(html))) {
+          if (achado[1].indexOf("/manifest.webmanifest") !== 0 && arquivos.indexOf(achado[1]) < 0) arquivos.push(achado[1]);
+        }
+        return caches.open(CACHE_CASCA).then(function (cache) {
+          return Promise.all(arquivos.map(function (arquivo) {
+            return fetch(arquivo, { credentials: "same-origin" }).then(function (copia) {
+              if (!copia.ok) throw new ErroApi(SEM_CONEXAO, 0);
+              return cache.put(arquivo, copia);
+            });
+          })).then(function () {
+            return cache.put("/", new Response(html, { headers: cabecalhos }));
+          }).then(function () {
+            // Arquivos de uma versao anterior do Lumina nao servem mais.
+            return cache.keys().then(function (pedidos) {
+              return Promise.all(pedidos.filter(function (pedido) {
+                var local = new URL(pedido.url);
+                return local.pathname !== "/" && arquivos.indexOf(local.pathname + local.search) < 0;
+              }).map(function (pedido) { return cache.delete(pedido); }));
+            });
+          });
+        });
+      });
+    });
+  }
+
+  function apagarArquivosDoLivro(id) {
+    var prefixo = caminhoDoLivro(id), capa = caminhoDaCapa(id);
+    return caches.has(CACHE_LIVROS).then(function (tem) {
+      if (!tem) return null;
+      return caches.open(CACHE_LIVROS).then(function (cache) {
+        return cache.keys().then(function (pedidos) {
+          return Promise.all(pedidos.filter(function (pedido) {
+            var local = new URL(pedido.url).pathname;
+            return local === prefixo || local.indexOf(prefixo + "/") === 0 || local === capa;
+          }).map(function (pedido) { return cache.delete(pedido); }));
+        });
+      });
+    }).catch(nada);
+  }
+
+  /* Baixa o livro inteiro: dados, paginas (em pacotes), figuras, marcacoes e
+     capa -- e o leitor, se ainda nao estava guardado. `livro`: { id, titulo }. */
+  function baixarLivro(livro) {
+    if (!podeBaixar || F.baixando || F.fora || baixado(livro.id)) return;
+    var id = livro.id, base = caminhoDoLivro(id);
+    var b = F.baixando = { id: id, titulo: livro.titulo, feitas: 0, total: 0, bytes: 0, cancelado: false };
+    var jaUsado = totalBaixado(), livre = Infinity, meta = null, temCapa = false;
+    var formato = "pdf";
+    (E.livros || []).forEach(function (outro) { if (outro.id === id) formato = outro.formato; });
+    refletirBaixados();
+    acertarTelaAcesa();
+
+    function conferir() {
+      if (b.cancelado) throw new ErroApi("cancelado", -1);
+      if (jaUsado + b.bytes > LIMITE_BAIXADOS) {
+        throw new ErroApi("Os livros baixados passariam de " + tamanhoLegivel(LIMITE_BAIXADOS) +
+                          ". Remova algum livro baixado e tente de novo.", -2);
+      }
+      if (b.bytes > livre) throw new ErroApi("Não há espaço livre neste celular para baixar o livro.", -2);
+    }
+    function guardarJson(endereco, dados) {
+      return gravarJsonGuardado(endereco, dados).then(function (tamanho) { b.bytes += tamanho; });
+    }
+    function guardarFigura(endereco, chave) {
+      return fetch(endereco, { credentials: "same-origin" }).then(function (resposta) {
+        if (computadorFora(resposta.status)) throw new ErroApi(SEM_CONEXAO, 0);
+        if (!resposta.ok) throw new ErroApi("O computador não entregou uma figura do livro.", resposta.status);
+        return resposta.blob();
+      }, function () { throw new ErroApi(SEM_CONEXAO, 0); }).then(function (figura) {
+        if (F.apagado || b.cancelado) return null;
+        b.bytes += figura.size;
+        return caches.open(CACHE_LIVROS).then(function (cache) {
+          return cache.put(chave || endereco, new Response(figura, {
+            headers: { "Content-Type": figura.type || "image/png" } }));
+        });
+      });
+    }
+    function pacote(de) {
+      if (de >= b.total) return Promise.resolve();
+      conferir();
+      var ate = Math.min(de + PAGINAS_POR_PACOTE, b.total) - 1;
+      var endereco = enderecoDoPacote(id, de, b.total);
+      return api(endereco).then(function (dados) {
+        var figuras = [];
+        if ((dados.paginas || []).length < ate - de + 1) {
+          throw new ErroApi("O computador entregou menos páginas do que o pedido.", 500);
+        }
+        dados.paginas.forEach(function (pagina) {
+          (pagina.blocos || []).forEach(function (bloco) {
+            if (bloco.t === "imagem" && bloco.u) figuras.push(bloco.u);
+          });
+        });
+        return guardarJson(endereco, dados).then(function () {
+          return emLotes(figuras, 3, function (figura) { return guardarFigura(figura); });
+        });
+      }).then(function () {
+        b.feitas = ate + 1;
+        refletirBaixados();
+        return pacote(ate + 1);
+      });
+    }
+
+    Promise.resolve(F.guardiao).then(function (registro) {
+      if (!registro) throw new ErroApi("Este navegador não deixou guardar o leitor no celular.", -2);
+      // Pede ao sistema para nao apagar os livros sozinho quando faltar espaco.
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(nada);
+      return navigator.storage && navigator.storage.estimate
+        ? navigator.storage.estimate().catch(function () { return null; }) : null;
+    }).then(function (espaco) {
+      if (espaco && espaco.quota) livre = Math.max(0, espaco.quota - (espaco.usage || 0)) * 0.9;
+      return api(base);
+    }).then(function (dados) {
+      meta = dados;
+      b.total = Math.max(1, dados.paginas | 0);
+      return guardarJson(base, dados);
+    }).then(function () {
+      return pacote(0);
+    }).then(function () {
+      return api(base + "/marcacoes");
+    }).then(function (marcacoes) {
+      return guardarJson(base + "/marcacoes", marcacoes);
+    }).then(function () {
+      return guardarFigura(caminhoDaCapa(id), caminhoDaCapa(id))
+        .then(function () { temCapa = true; }, nada);            // livro sem capa: segue sem
+    }).then(function () {
+      conferir();
+      return guardarCasca();
+    }).then(function () {
+      conferir();
+      F.cascaFeita = true;
+      F.indice[id] = { id: id, titulo: meta.titulo, autor: meta.autor || "", paginas: b.total,
+                       pagina: L.ativo && L.id === id ? L.pagina : (meta.pagina | 0),
+                       formato: formato, capa: temCapa ? caminhoDaCapa(id) : null,
+                       bytes: b.bytes, quando: Date.now() };
+      return gravarIndice();
+    }).then(function () {
+      F.baixando = null;
+      avisar("“" + b.titulo + "” baixado: abre mesmo sem o computador.", { duracao: 4200 });
+    }, function (erro) {
+      F.baixando = null;
+      delete F.indice[id];
+      var mensagem = erro && erro.name === "QuotaExceededError"
+        ? "Não há espaço livre neste celular para baixar o livro."
+        : (erro && erro.message) || "Não foi possível baixar o livro.";
+      if (!erro || erro.status !== -1) avisar(mensagem, { duracao: 6000 });
+      return apagarArquivosDoLivro(id);
+    }).then(function () {
+      refletirBaixados();
+      acertarTelaAcesa();
+      if (!$("tela-estante").hidden) desenharEstante();
+    });
+  }
+
+  function cancelarDownload() {
+    if (F.baixando) F.baixando.cancelado = true;
+    refletirBaixados();
+  }
+
+  /* Tira o livro do celular. O que foi feito nele sem o computador e ainda
+     nao foi enviado continua na fila. */
+  function removerBaixado(id, calado) {
+    var item = F.indice[id];
+    if (!item) return Promise.resolve();
+    delete F.indice[id];
+    gravarIndice();
+    refletirBaixados();
+    if (!$("tela-estante").hidden) { if (F.fora) mostrarBaixadosNaEstante(); else desenharEstante(); }
+    return apagarArquivosDoLivro(id).then(function () {
+      // Sem livro baixado, volta a valer a pagina "conectar" quando o
+      // computador nao responde.
+      if (!temBaixados() && !F.baixando) return caches.delete(CACHE_CASCA);
+      return null;
+    }).catch(nada).then(function () {
+      if (!calado) avisar("“" + item.titulo + "” removido do celular.", { duracao: 2600 });
+    });
+  }
+
+  function textoDoDownload() {
+    var b = F.baixando;
+    if (!b) return "";
+    if (b.cancelado) return "Cancelando…";
+    if (!b.total) return "Preparando…";
+    return numero(b.feitas) + " de " + numero(b.total) + " páginas · " + tamanhoLegivel(b.bytes);
+  }
+
+  /* Tudo o que mostra os livros baixados: a linha da estante, o grupo do
+     painel "Aa" e a lista de "Livros baixados". */
+  function refletirBaixados() {
+    if (!document.body || !podeBaixar) return;
+    var b = F.baixando, quantos = Object.keys(F.indice).length;
+    var linha = $("resumo-baixados");
+    linha.hidden = false;
+    $("resumo-baixados-texto").textContent =
+      b ? "Baixando “" + b.titulo + "”… " + (b.total ? Math.round(b.feitas / b.total * 100) + "%" : "")
+        : quantos ? (quantos === 1 ? "1 livro baixado" : numero(quantos) + " livros baixados") + " · " +
+                    tamanhoLegivel(totalBaixado())
+                  : "Nenhum livro baixado neste celular";
+
+    var grupo = $("grupo-baixar");
+    grupo.hidden = !L.ativo;
+    if (L.ativo) {
+      var botao = $("btn-baixar"), texto = $("baixar-texto"), barra = $("baixar-barra");
+      var este = b && b.id === L.id, item = F.indice[L.id];
+      barra.hidden = !este;
+      botao.hidden = false;
+      botao.disabled = false;
+      if (este) {
+        barra.firstElementChild.style.width = (b.total ? b.feitas / b.total * 100 : 0).toFixed(1) + "%";
+        texto.textContent = "Baixando: " + textoDoDownload() + ". Deixe o Lumina aberto até terminar.";
+        botao.textContent = "Cancelar";
+        botao.disabled = b.cancelado;
+      } else if (item) {
+        texto.textContent = "Este livro está guardado neste celular (" + tamanhoLegivel(item.bytes) +
+                            ") e abre mesmo com o computador desligado ou fora de alcance.";
+        botao.textContent = "Remover do celular";
+      } else if (F.fora) {
+        texto.textContent = "Para baixar um livro o computador precisa estar respondendo.";
+        botao.hidden = true;
+      } else {
+        texto.textContent = "Guarda o livro inteiro neste celular, para ler com o computador " +
+                            "desligado ou fora de alcance. O que você marcar, grifar ou anotar " +
+                            "nesse tempo é enviado quando ele voltar.";
+        botao.textContent = b ? "Aguarde: outro livro está sendo baixado" : "Baixar este livro";
+        botao.disabled = !!b;
+      }
+    }
+    if (painelAberto === "painel-baixados") desenharBaixados();
+  }
+
+  function desenharBaixados() {
+    var lista = $("lista-baixados"), b = F.baixando, itens = listaDeBaixados();
+    lista.textContent = "";
+    $("baixados-resumo").textContent =
+      "Um livro baixado abre mesmo com o computador desligado ou fora de alcance. Para baixar, " +
+      "abra o livro, toque em “Aa” e escolha “Baixar este livro”." +
+      (itens.length ? " Em uso: " + tamanhoLegivel(totalBaixado()) + " de " +
+                      tamanhoLegivel(LIMITE_BAIXADOS) + "." : "") +
+      (F.fila.length ? " Há " + (F.fila.length === 1 ? "1 alteração esperando o computador para ser enviada."
+                       : numero(F.fila.length) + " alterações esperando o computador para serem enviadas.") : "");
+    $("baixados-apagar").hidden = itens.length < 2;
+    if (b) {
+      var linha = criar("div", "item"), dados = criar("div", "dados");
+      dados.appendChild(criar("strong", null, b.titulo));
+      dados.appendChild(criar("span", null, "Baixando: " + textoDoDownload()));
+      var barra = criar("div", "progresso"), feito = criar("i");
+      feito.style.width = (b.total ? b.feitas / b.total * 100 : 0).toFixed(1) + "%";
+      barra.appendChild(feito);
+      dados.appendChild(barra);
+      linha.appendChild(dados);
+      var cancelar = criar("button", "cancelar", "Cancelar");
+      cancelar.type = "button";
+      cancelar.disabled = b.cancelado;
+      cancelar.addEventListener("click", cancelarDownload);
+      linha.appendChild(cancelar);
+      lista.appendChild(linha);
+    }
+    itens.sort(function (x, y) { return (y.quando || 0) - (x.quando || 0); });
+    itens.forEach(function (item) {
+      var linha = criar("div", "item"), dados = criar("div", "dados");
+      dados.appendChild(criar("strong", null, item.titulo));
+      var quando = "";
+      try { quando = " · baixado em " + new Date(item.quando).toLocaleDateString("pt-BR"); }
+      catch (erro) { quando = ""; }
+      dados.appendChild(criar("span", null, numero(item.paginas) + (item.paginas === 1 ? " página · " : " páginas · ") +
+                                            tamanhoLegivel(item.bytes) + quando));
+      linha.appendChild(dados);
+      var tirar = criar("button", "icone");
+      tirar.type = "button";
+      tirar.setAttribute("aria-label", "Remover “" + item.titulo + "” do celular");
+      tirar.appendChild(icone(DESENHO_LIXEIRA));
+      tirar.addEventListener("click", function () { removerBaixado(item.id); });
+      linha.appendChild(tirar);
+      lista.appendChild(linha);
+    });
+  }
+
+  // ---------------------------------------- o que foi feito sem o computador
+  /* A pagina em que a leitura esta, guardada para enviar depois. `q` e
+     quando a pagina mudou: decide entre ela e a do computador na volta. */
+  function guardarPosicaoFora(id, pagina, segundos) {
+    var op = posicaoNaFila(id);
+    if (!op) {
+      op = { t: "posicao", id: id, d: { pagina: pagina, segundos: 0 }, q: Date.now() };
+      F.fila.push(op);
+    } else if (op.d.pagina !== pagina) {
+      op.q = Date.now();
+    }
+    op.d.pagina = pagina;
+    op.d.segundos = (op.d.segundos | 0) + (segundos | 0);
+    gravarFila();
+    var item = F.indice[id];
+    if (item) { item.pagina = pagina; item.visto = Date.now(); gravarIndice(); }
+  }
+
+  /* Tira os espacos das pontas de um trecho, como o servidor faz ao grifar. */
+  function apararFaixa(pagina, a, b) {
+    var texto = textoDaFaixa(pagina, a, b);
+    var antes = /^\s*/.exec(texto)[0].length, depois = /\s*$/.exec(texto)[0].length;
+    if (antes >= texto.length) return null;
+    return { a: a + antes, b: b - depois, x: texto.slice(antes, texto.length - depois) };
+  }
+
+  function porNumero(a, b) { return a - b; }
+
+  /* Aplica no celular uma marcacao que o computador nao pode receber agora,
+     e a poe na fila. Devolve o que o servidor devolveria. So para o livro
+     que esta aberto (e baixado). */
+  function gravarFora(id, tipo, pedido) {
+    var pagina = pedido.pagina, resposta = {};
+    var op = { t: tipo, id: id, d: pedido, q: Date.now() };
+    function tirarDaFila(criterio) { F.fila = F.fila.filter(function (outra) { return !criterio(outra); }); }
+
+    if (tipo === "marcador") {
+      // O pedido diz o estado desejado: so o ultimo de cada pagina interessa.
+      tirarDaFila(function (outra) { return outra.t === "marcador" && outra.id === id && outra.d.pagina === pagina; });
+      F.fila.push(op);
+      var marcadas = Object.assign({}, L.marcadores);
+      if (pedido.marcado) marcadas[pagina] = true; else delete marcadas[pagina];
+      resposta.marcadores = Object.keys(marcadas).map(Number).sort(porNumero)
+        .map(function (p) { return { p: p, r: "" }; });
+    } else if (tipo === "nota") {
+      // `base`: a nota que o computador tinha quando esta foi escrita. Se la
+      // ela mudou nesse meio tempo, o servidor guarda as duas.
+      var base = notaDa(pagina);
+      F.fila.forEach(function (outra) {
+        if (outra.t === "nota" && outra.id === id && outra.d.pagina === pagina) base = outra.d.base || "";
+      });
+      tirarDaFila(function (outra) { return outra.t === "nota" && outra.id === id && outra.d.pagina === pagina; });
+      op.d = { pagina: pagina, texto: pedido.texto, base: base };
+      F.fila.push(op);
+      resposta.notas = (L.notas || []).filter(function (nota) { return nota.p !== pagina; });
+      if (pedido.texto) resposta.notas.push({ p: pagina, x: pedido.texto });
+      resposta.notas.sort(function (x, y) { return x.p - y.p; });
+      resposta.texto = pedido.texto;
+    } else {
+      var lista = (L.grifos[pagina] || []).slice();
+      if ("id" in pedido) {
+        var alvo = String(pedido.id);
+        // Grifo feito aqui mesmo, que o computador ainda nem conhece: o
+        // pedido da fila e que muda (ou sai).
+        var provisorio = alvo.charAt(0) === "f";
+        var doMesmo = function (outra) { return outra.t === "grifo" && outra.id === id && String(outra.d.id) === alvo; };
+        if (pedido.apagar) {
+          lista = lista.filter(function (grifo) { return String(grifo.id) !== alvo; });
+          if (provisorio) tirarDaFila(function (outra) { return outra.tmp === alvo; });
+          else { tirarDaFila(doMesmo); F.fila.push(op); }
+        } else {
+          lista = lista.map(function (grifo) {
+            return String(grifo.id) === alvo ? Object.assign({}, grifo, { cor: pedido.cor }) : grifo;
+          });
+          if (provisorio) F.fila.forEach(function (outra) { if (outra.tmp === alvo) outra.d.cor = pedido.cor; });
+          else { tirarDaFila(doMesmo); F.fila.push(op); }
+        }
+      } else {
+        var faixa = apararFaixa(pagina, pedido.inicio, pedido.fim);
+        if (!faixa) throw new ErroApi("Selecione um trecho de texto para grifar.", 400);
+        op.tmp = "f" + Date.now().toString(36) + (++contadorFora);
+        op.d = { pagina: pagina, inicio: faixa.a, fim: faixa.b, cor: pedido.cor || "padrao" };
+        F.fila.push(op);
+        lista.push({ id: op.tmp, p: pagina, a: faixa.a, b: faixa.b, cor: op.d.cor, x: faixa.x.slice(0, 400) });
+        lista.sort(function (x, y) { return x.a - y.a; });
+      }
+      resposta.grifos = lista;
+    }
+    gravarFila();
+
+    // O retrato das marcacoes do livro, para a proxima abertura sem o computador.
+    var porPagina = Object.assign({}, L.grifos), grifos = [];
+    if (resposta.grifos) { if (resposta.grifos.length) porPagina[pagina] = resposta.grifos; else delete porPagina[pagina]; }
+    Object.keys(porPagina).map(Number).sort(porNumero).forEach(function (p) { grifos = grifos.concat(porPagina[p]); });
+    guardarEstado(caminhoDoLivro(id) + "/marcacoes", {
+      marcadores: resposta.marcadores || Object.keys(L.marcadores).map(Number).sort(porNumero)
+        .map(function (p) { return { p: p, r: "" }; }),
+      grifos: grifos,
+      notas: resposta.notas || L.notas || []
+    });
+    return resposta;
+  }
+
+  /* Marcador, grifo ou nota do livro aberto: para o computador; com ele fora
+     de alcance e o livro baixado, fica no celular e vai depois. */
+  function gravarMarcacao(tipo, pedido) {
+    var id = L.id;
+    if (F.fora && baixado(id)) {
+      return Promise.resolve().then(function () { return gravarFora(id, tipo, pedido); });
+    }
+    return enviar(enderecoDoLivro("/" + tipo), pedido).catch(function (erro) {
+      if (erro.status || !baixado(id) || !L.ativo || L.id !== id) throw erro;
+      return gravarFora(id, tipo, pedido);
+    });
+  }
+
+  /* "2026-12-08 10:11:12" (relogio do computador) -> milissegundos. */
+  function quandoFoi(texto) {
+    var p = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)/.exec(String(texto || ""));
+    return p ? new Date(+p[1], +p[2] - 1, +p[3], +p[4], +p[5], +p[6]).getTime() : 0;
+  }
+
+  function enviarPosicaoDaFila(op) {
+    var endereco = caminhoDoLivro(op.id) + "/posicao";
+    return api(endereco).then(function (remota) {
+      var pagina = op.d.pagina, voltas = 0;
+      // O livro andou no computador DEPOIS do que foi lido aqui: vale a
+      // pagina de la; o tempo de leitura daqui entra do mesmo jeito.
+      if (quandoFoi(remota.acesso) > op.q) pagina = remota.pagina;
+      if (pagina === remota.pagina && !(op.d.segundos > 0)) return null;
+      function parte() {
+        var segundos = Math.min(op.d.segundos | 0, MAX_SEGUNDOS_POR_AVISO);
+        return enviar(endereco, { pagina: pagina, segundos: segundos }).then(function (dados) {
+          op.d.segundos = (op.d.segundos | 0) - segundos;
+          if (L.ativo && L.id === op.id) L.remoto = dados.pagina;
+          // O servidor aceita poucos minutos por aviso: uma leitura longa vai em partes.
+          return op.d.segundos > 0 && ++voltas < 36 ? parte() : null;
+        });
+      }
+      return parte();
+    });
+  }
+
+  /* Envia ao computador, na ordem, o que foi feito sem ele. Pedido que o
+     computador recusa (o livro saiu da biblioteca, o grifo nao existe mais)
+     e descartado; sem conexao, tudo fica para a proxima. */
+  function sincronizar() {
+    if (F.sincronizando || !F.fila.length || F.apagado) return Promise.resolve();
+    F.sincronizando = true;
+    var enviados = 0, mexidos = {};
+    function proximo() {
+      var op = F.fila[0];
+      if (!op || F.apagado) return Promise.resolve();
+      if (op.t !== "posicao") mexidos[op.id] = true;
+      var envio = op.t === "posicao" ? enviarPosicaoDaFila(op)
+                                     : enviar(caminhoDoLivro(op.id) + "/" + op.t, op.d);
+      return envio.then(function () { enviados++; }, function (erro) {
+        if (!erro.status) throw erro;
+      }).then(function () {
+        var onde = F.fila.indexOf(op);
+        if (onde >= 0) F.fila.splice(onde, 1);
+        return gravarFila();
+      }).then(proximo);
+    }
+    return proximo().catch(nada).then(function () {
+      F.sincronizando = false;
+      if (F.fila.length || F.apagado) return;
+      if (enviados) avisar("O que você fez sem o computador foi enviado a ele.", { duracao: 3200 });
+      // O retrato guardado dos livros baixados passa a ser o do computador
+      // (os grifos feitos aqui ganharam o numero definitivo).
+      Object.keys(mexidos).forEach(function (id) {
+        if (!baixado(id) || (L.ativo && L.id === id)) return;
+        var endereco = caminhoDoLivro(id) + "/marcacoes";
+        api(endereco).then(function (dados) { if (baixado(id)) guardarEstado(endereco, dados); }, nada);
+      });
+      if (L.ativo) carregarMarcacoes();
+      else if (!$("tela-estante").hidden) carregarEstante();
+      refletirBaixados();
+    });
+  }
+
+  // ============================================================ TELA ACESA
+  /* Enquanto se le (e durante um download), o celular nao apaga a tela
+     sozinho. So existe em https; o sistema solta a trava quando o aplicativo
+     sai da frente, por isso ela e pedida de novo a cada volta. */
+  var podeTelaAcesa = !!(window.isSecureContext && navigator.wakeLock && navigator.wakeLock.request);
+  var trava = null, pedindoTrava = false, avisarTrava = false;
+
+  function querTelaAcesa() {
+    return !document.hidden && ((!!prefs.telaAcesa && !!(L && L.ativo)) || !!F.baixando);
+  }
+
+  function acertarTelaAcesa() {
+    if (!podeTelaAcesa) return;
+    if (!querTelaAcesa()) {
+      if (trava) { var antiga = trava; trava = null; antiga.release().catch(nada); }
+      return;
+    }
+    if (trava || pedindoTrava) return;
+    pedindoTrava = true;
+    navigator.wakeLock.request("screen").then(function (nova) {
+      pedindoTrava = false;
+      avisarTrava = false;
+      trava = nova;
+      nova.addEventListener("release", function () { if (trava === nova) trava = null; });
+      if (!querTelaAcesa()) acertarTelaAcesa();
+    }, function () {
+      pedindoTrava = false;
+      // Bateria fraca ou economia de energia: o sistema e quem decide.
+      if (avisarTrava) avisar("O celular não deixou manter a tela acesa agora (economia de bateria?).");
+      avisarTrava = false;
+    });
+  }
+
   // ================================================================ ESTANTE
-  var E = { livros: null, filtro: "todos", termo: "", rolagem: 0, carregando: false };
+  var E = { livros: null, filtro: "todos", termo: "", rolagem: 0, carregando: false, revisao: 0 };
 
   function semAcento(texto) {
     var base = String(texto || "").toLowerCase();
@@ -228,6 +1030,12 @@
       semCapa();
     }
     if (livro.formato === "epub") capa.appendChild(criar("span", "selo", "EPUB"));
+    if (baixado(livro.id)) {
+      var selo = criar("span", "baixado");
+      selo.setAttribute("title", "Baixado neste celular");
+      selo.appendChild(icone(DESENHO_BAIXAR));
+      capa.appendChild(selo);
+    }
     if (livro.pagina > 0 && livro.paginas > 1) {
       var faixa = criar("span", "faixa");
       var feito = criar("i");
@@ -292,10 +1100,12 @@
     grade.textContent = "";
     topo.textContent = "";
     if (!E.livros) return;
-    $("contagem").textContent = E.livros.length === 1 ? "1 livro" : numero(E.livros.length) + " livros";
+    $("contagem").textContent = (E.livros.length === 1 ? "1 livro" : numero(E.livros.length) + " livros") +
+                                (F.fora ? (E.livros.length === 1 ? " baixado" : " baixados") : "");
 
     if (!E.livros.length) {
-      estadoEstante("Sua estante está vazia",
+      if (F.fora) estadoEstante("Nenhum livro baixado", "Quando o computador voltar a responder, a biblioteca aparece aqui.");
+      else estadoEstante("Sua estante está vazia",
         "Adicione livros no Lumina do computador e eles aparecem aqui.");
       return;
     }
@@ -415,9 +1225,17 @@
         return livro;
       });
       E.pastas = dados.pastas || [];
+      E.revisao = dados.revisao | 0;
+      E.soBaixados = false;
+      refletirRevisao();
+      conferirBaixados(E.livros);
       if (!igual) montarSeletorDePastas();
       if (!$("tela-estante").hidden && !igual) desenharEstante();
     }).catch(function (erro) {
+      if (F.fora) {                                          // so os livros baixados (computadorCalou)
+        if (!E.soBaixados) mostrarBaixadosNaEstante();
+        return;
+      }
       if (E.livros) { avisar(erro.message); return; }       // mantem o que ja estava na tela
       $("grade").textContent = "";
       estadoEstante("Não foi possível carregar a biblioteca", erro.message,
@@ -427,14 +1245,162 @@
 
   function mostrarEstante() {
     fecharLivro();
+    R.vez++;
     $("tela-leitor").hidden = true;
+    $("tela-revisao").hidden = true;
     $("tela-estante").hidden = false;
     document.body.classList.remove("leitura", "imerso", "ocupado", "folhas", "narrando");
     document.title = "Lumina";
     pintarBarraDoSistema();
-    desenharEstante();
+    if (F.fora) mostrarBaixadosNaEstante(); else desenharEstante();
+    refletirRevisao();
+    refletirBaixados();
     window.scrollTo(0, E.rolagem);
     carregarEstante();          // o progresso pode ter mudado (aqui ou no computador)
+  }
+
+  // ================================================================ REVISAO
+  /* Os cartoes de revisao sao os do computador (grifos que voltam na hora
+     certa). A fila e o agendamento sao dele: aqui so se mostra o cartao e se
+     envia a resposta. Precisa do computador ao alcance. */
+  var R = { cartoes: [], atual: null, virado: false, vez: 0, enviando: false, pendentes: 0, respondeu: false };
+
+  function refletirRevisao() {
+    var botao = $("btn-revisao");
+    if (!botao) return;
+    var quantos = F.fora ? 0 : (E.revisao | 0);
+    botao.hidden = quantos < 1;
+    $("revisao-conta").textContent = quantos > 99 ? "99+" : String(quantos);
+    botao.setAttribute("aria-label", quantos === 1 ? "Revisar 1 cartão" : "Revisar " + quantos + " cartões");
+  }
+
+  function estadoRevisao(tipo, titulo, texto, acoes) {
+    var caixa = $("rev-estado");
+    caixa.textContent = "";
+    if (!tipo) { caixa.hidden = true; return; }
+    $("rev-cartao").hidden = true;
+    $("rev-acoes").hidden = true;
+    if (tipo === "carregando") caixa.appendChild(criar("div", "girando"));
+    if (titulo) caixa.appendChild(criar("strong", null, titulo));
+    if (texto) caixa.appendChild(criar("p", null, texto));
+    (acoes || []).forEach(function (acao, indice) {
+      var botao = criar("button", indice ? "botao secundario" : "botao", acao[0]);
+      botao.type = "button";
+      botao.addEventListener("click", acao[1]);
+      caixa.appendChild(botao);
+    });
+    caixa.hidden = false;
+  }
+
+  function mostrarRevisao() {
+    fecharLivro();
+    if (painelAberto) ocultarPainel();
+    $("tela-estante").hidden = true;
+    $("tela-leitor").hidden = true;
+    $("tela-revisao").hidden = false;
+    document.body.classList.remove("leitura", "imerso", "ocupado", "folhas", "narrando");
+    document.title = "Revisão · Lumina";
+    pintarBarraDoSistema();
+    window.scrollTo(0, 0);
+    carregarRevisao();
+  }
+
+  function carregarRevisao() {
+    var vez = ++R.vez;
+    R.cartoes = [];
+    R.atual = null;
+    R.enviando = false;
+    $("rev-fila").textContent = "";
+    estadoRevisao("carregando", "Buscando os cartões…");
+    api("/api/revisao").then(function (dados) {
+      if (vez !== R.vez) return;
+      R.cartoes = dados.cartoes || [];
+      R.pendentes = dados.pendentes | 0;
+      R.respondeu = false;
+      proximoCartao();
+    }).catch(function (erro) {
+      if (vez !== R.vez) return;
+      estadoRevisao("erro", "Não foi possível abrir a revisão",
+        erro.status ? erro.message : "A revisão precisa do Lumina do computador ligado e ao alcance deste celular.",
+        [["Tentar de novo", carregarRevisao], ["Voltar à biblioteca", voltarParaEstante]]);
+    });
+  }
+
+  function proximoCartao() {
+    R.virado = false;
+    if (!R.cartoes.length) {
+      R.atual = null;
+      // A fila vem em lotes: so acabou quando o computador tambem nao tem
+      // mais nenhum para hoje.
+      if (R.respondeu) { carregarRevisao(); return; }
+      E.revisao = 0;
+      $("rev-fila").textContent = "";
+      estadoRevisao("fim", "Tudo revisado por hoje",
+        "Novos grifos viram cartões sozinhos e voltam no dia certo.",
+        [["Voltar à biblioteca", voltarParaEstante]]);
+      return;
+    }
+    var cartao = R.atual = R.cartoes.shift();
+    var restantes = Math.max(R.cartoes.length + 1, R.pendentes);
+    estadoRevisao(null);
+    $("rev-fila").textContent = (restantes === 1 ? "1 cartão" : numero(restantes) + " cartões") + " para hoje" +
+                                (cartao.novo ? " · novo" : "");
+    var origem = cartao.titulo || "";
+    if (origem && cartao.pagina != null) origem += " · página " + numero(cartao.pagina + 1);
+    $("rev-origem").textContent = origem;
+    $("rev-frente").textContent = cartao.frente || "(sem texto)";
+    $("rev-verso-caixa").hidden = true;
+    $("rev-mostrar").hidden = false;
+    $("rev-notas").hidden = true;
+    $("rev-abrir").hidden = !cartao.livro;
+    $("rev-cartao").hidden = false;
+    $("rev-acoes").hidden = false;
+    window.scrollTo(0, 0);
+  }
+
+  function mostrarVerso() {
+    if (!R.atual || R.virado) return;
+    R.virado = true;
+    var verso = $("rev-verso");
+    verso.textContent = R.atual.verso || "Sem nota nesta página. Lembrou do contexto?";
+    verso.classList.toggle("vazio", !R.atual.verso);
+    // Cartao de grifo: o verso e a nota da pagina. Cartao avulso: a resposta escrita.
+    $("rev-rotulo").textContent = R.atual.pagina != null ? "Sua nota desta página" : "Resposta";
+    $("rev-verso-caixa").hidden = false;
+    $("rev-mostrar").hidden = true;
+    $("rev-notas").hidden = false;
+    Array.prototype.forEach.call($("rev-notas").children, function (botao) { botao.disabled = false; });
+  }
+
+  /* `nota`: a mesma escala do computador (Errei 1, Dificil 3, Bom 4, Facil 5). */
+  function responderCartao(nota) {
+    var cartao = R.atual, vez = R.vez;
+    if (!cartao || !R.virado || R.enviando) return;
+    R.enviando = true;
+    Array.prototype.forEach.call($("rev-notas").children, function (botao) { botao.disabled = true; });
+    enviar("/api/revisao/responder", { cartao: cartao.id, nota: nota }).then(function (dados) {
+      if (vez !== R.vez) return;
+      R.enviando = false;
+      R.respondeu = true;
+      R.pendentes = dados.pendentes | 0;
+      E.revisao = R.pendentes;
+      // Errou: volta ainda nesta sessao, no fim da fila (como no computador).
+      if (nota < 3) R.cartoes.push(cartao);
+      proximoCartao();
+    }).catch(function (erro) {
+      if (vez !== R.vez) return;
+      R.enviando = false;
+      avisar(erro.message);
+      if (erro.status === 404) { proximoCartao(); return; }      // o cartao foi apagado no computador
+      Array.prototype.forEach.call($("rev-notas").children, function (botao) { botao.disabled = false; });
+    });
+  }
+
+  function abrirOrigemDoCartao() {
+    var cartao = R.atual;
+    if (!cartao || !cartao.livro) return;
+    destinoAoAbrir = { id: cartao.livro, p: cartao.pagina | 0 };
+    location.hash = "#/livro/" + encodeURIComponent(cartao.livro);
   }
 
   // ================================================================= ROTAS
@@ -453,11 +1419,15 @@
     // popstate e hashchange chegam os dois na mesma navegacao: a segunda
     // chamada nao pode reabrir o livro que a primeira ja esta abrindo.
     if (id) { if (L.id !== id && L.abrindo !== id) abrirLivro(id); }
+    else if (naRevisao()) { if ($("tela-revisao").hidden) mostrarRevisao(); }
     else if ($("tela-estante").hidden) mostrarEstante();
   }
+  function naRevisao() { return /^#\/revisao\b/.test(location.hash || ""); }
 
   // ================================================================ LEITOR
   var L = { ativo: false, sessao: 0 };
+  // Pagina para onde ir ao abrir um livro (vindo de um cartao de revisao).
+  var destinoAoAbrir = null;
 
   function estadoLeitor(tipo, titulo, texto, acoes) {
     var caixa = $("leitor-estado");
@@ -488,7 +1458,9 @@
     var sessao = ++L.sessao;
     L.abrindo = id;
     E.rolagem = $("tela-estante").hidden ? E.rolagem : window.scrollY;
+    R.vez++;
     $("tela-estante").hidden = true;
+    $("tela-revisao").hidden = true;
     $("tela-leitor").hidden = false;
     document.body.classList.add("leitura");
     document.body.classList.remove("imerso");
@@ -500,9 +1472,10 @@
     estadoLeitor("carregando", "Abrindo o livro…");
     window.scrollTo(0, 0);
 
-    api("/api/livro/" + encodeURIComponent(id)).then(function (meta) {
+    obterLivro(id).then(function (meta) {
       if (sessao !== L.sessao) return;
       montarLivro(meta, sessao);
+      if (meta.guardado) avisar("Sem o computador: este é o livro baixado no celular.", { duracao: 3200 });
     }).catch(function (erro) {
       if (sessao !== L.sessao) return;
       estadoLeitor("erro", "Não foi possível abrir", erro.message, [
@@ -525,13 +1498,22 @@
     B = { termo: "", resultados: [], proxima: null, vez: B.vez + 1, buscando: false,
           marcada: null, teto: MAX_ACHADOS, erro: "" };
     aplicarModo();
+    acertarTelaAcesa();
   }
 
   function montarLivro(meta, sessao) {
     var total = Math.max(1, meta.paginas | 0);
     var guardadas = lerGuardado(CHAVE_POSICOES);
     var local = guardadas[meta.id];
-    var pagina = limitar(meta.pagina | 0, 0, total - 1);
+    var doComputador = limitar(meta.pagina | 0, 0, total - 1), pagina = doComputador;
+    // Lido aqui sem o computador e ainda nao enviado: vale o que esta na fila.
+    var naFila = posicaoNaFila(meta.id);
+    if (naFila) pagina = limitar(naFila.d.pagina | 0, 0, total - 1);
+    if (destinoAoAbrir && destinoAoAbrir.id === meta.id) {
+      pagina = limitar(destinoAoAbrir.p | 0, 0, total - 1);
+      local = null;
+    }
+    destinoAoAbrir = null;
     L = {
       ativo: true, sessao: sessao, id: meta.id, meta: meta, total: total,
       imagem: meta.modo === "imagem",
@@ -543,7 +1525,7 @@
       // nao mudou de pagina desde entao.
       alvo: { p: pagina, f: local && local.p === pagina ? limitar(Number(local.f) || 0, 0, 1) : 0 },
       posicionando: true,
-      remoto: pagina, segundos: 0, ultimaAtividade: Date.now(),
+      remoto: doComputador, segundos: 0, ultimaAtividade: Date.now(),
       yBarras: 0, arrastando: false, estimou: false, idioma: false,
       larguraJanela: window.innerWidth, alturaJanela: window.innerHeight,
       // Marcadores, grifos e notas: os mesmos do computador (carregarMarcacoes).
@@ -552,6 +1534,8 @@
       pendente: null              // trecho para onde ir quando a pagina chegar
     };
     aplicarModo();
+    acertarTelaAcesa();
+    refletirBaixados();
     carregarMarcacoes();
     $("campo-busca").value = "";
     desenharResultadosDaBusca();
@@ -659,7 +1643,7 @@
     for (var n = de; n <= ate; n++) { L.estado[n] = 1; delete L.fila[n]; }
     L.emCurso++;
     var sessao = L.sessao;
-    api("/api/livro/" + encodeURIComponent(L.id) + "/paginas?de=" + de + "&ate=" + ate)
+    obterPaginas(L.id, de, ate, L.total)
       .then(function (dados) {
         if (sessao !== L.sessao) return;
         receberPaginas(dados.paginas || []);
@@ -1050,6 +2034,11 @@
         ids.slice(0, ids.length - 200).forEach(function (id) { delete guardadas[id]; });
       }
       guardar(CHAVE_POSICOES, guardadas);
+      // Sem o computador: a pagina fica na fila para ele saber depois.
+      if (F.fora && baixado(L.id)) {
+        var naFila = posicaoNaFila(L.id);
+        if (!naFila || naFila.d.pagina !== L.pagina) guardarPosicaoFora(L.id, L.pagina, 0);
+      }
     }, 600);
   }
 
@@ -1081,6 +2070,7 @@
     var indice = capituloDa(pagina);
     $("leitor-capitulo").textContent = indice >= 0 ? L.meta.sumario[indice].t : "";
     refletirMarcador();
+    refletirNota();
     // Os achados da busca somem quando a leitura segue adiante.
     if (B.marcada != null && Math.abs(pagina - B.marcada) > 1) limparAchados();
   }
@@ -1121,11 +2111,17 @@
      entao vai por sendBeacon, que sobrevive ao fechamento da aba. */
   function salvarPosicao(final) {
     if (!L.ativo || L.posicionando) return;
-    var pagina = L.pagina, segundos = L.segundos;
+    var pagina = L.pagina, segundos = L.segundos, id = L.id;
     if (pagina === L.remoto && segundos < (final ? 5 : 60)) return;
     var endereco = "/api/livro/" + encodeURIComponent(L.id) + "/posicao";
     var corpo = JSON.stringify({ pagina: pagina, segundos: segundos });
     L.segundos = 0;
+    if (F.fora && baixado(id)) {
+      // Sem o computador: fica na fila e vai quando ele voltar.
+      guardarPosicaoFora(id, pagina, segundos);
+      L.remoto = pagina;
+      return;
+    }
     if (final && navigator.sendBeacon) {
       try { if (navigator.sendBeacon(endereco, corpo)) { L.remoto = pagina; return; } } catch (erro) { /* cai no fetch */ }
     }
@@ -1133,7 +2129,14 @@
     api(endereco, { method: "POST", body: corpo, keepalive: true,
                     headers: { "Content-Type": "application/json" } })
       .then(function (dados) { if (sessao === L.sessao) L.remoto = dados.pagina; })
-      .catch(function () { if (sessao === L.sessao) L.segundos += segundos; });   // tenta na proxima virada
+      .catch(function (erro) {
+        if (!erro.status && baixado(id)) {
+          guardarPosicaoFora(id, pagina, segundos);          // livro baixado: vai depois
+          if (sessao === L.sessao) L.remoto = pagina;
+        } else if (sessao === L.sessao) {
+          L.segundos += segundos;                            // tenta na proxima virada
+        }
+      });
   }
 
   /* De volta ao aplicativo: se a leitura andou no computador, oferece ir. */
@@ -1289,8 +2292,25 @@
 
   function carregarMarcacoes() {
     if (!L.ativo) return;
-    var sessao = L.sessao;
-    api(enderecoDoLivro("/marcacoes")).then(function (dados) {
+    var sessao = L.sessao, id = L.id, endereco = enderecoDoLivro("/marcacoes");
+    function doCelular(erro) {
+      return lerJsonGuardado(endereco).then(function (dados) {
+        if (!dados) throw erro;
+        return dados;
+      });
+    }
+    // Livro baixado com o computador fora de alcance -- ou com marcacoes
+    // feitas aqui que ele ainda nao recebeu: vale o retrato do celular.
+    var pedido = baixado(id) && (F.fora || temNaFila(id))
+      ? doCelular(new ErroApi(SEM_CONEXAO, 0))
+      : api(endereco).then(function (dados) {
+          if (baixado(id)) guardarEstado(endereco, dados);
+          return dados;
+        }, function (erro) {
+          if (erro.status || !baixado(id)) throw erro;
+          return doCelular(erro);
+        });
+    pedido.then(function (dados) {
       if (sessao !== L.sessao) return;
       var assinatura = JSON.stringify(dados);
       if (assinatura === L.assinaturaMarcacoes) return;
@@ -1307,6 +2327,7 @@
         if (JSON.stringify(antigos[p] || []) !== JSON.stringify(novos[p] || [])) pintarGrifos(Number(p));
       });
       refletirMarcador();
+      refletirNota();
       if (painelAberto === "painel-sumario") desenharAba();
     }).catch(function () { /* sem rede agora: fica com o que ja tinha */ });
   }
@@ -1329,7 +2350,7 @@
       if (painelAberto === "painel-sumario") desenharAba();
     }
     aplicar(marcar);                       // na hora; se o envio falhar, volta
-    enviar(enderecoDoLivro("/marcador"), { pagina: pagina, marcado: marcar }).then(function (dados) {
+    gravarMarcacao("marcador", { pagina: pagina, marcado: marcar }).then(function (dados) {
       if (sessao !== L.sessao) return;
       L.marcadores = {};
       (dados.marcadores || []).forEach(function (marcador) { L.marcadores[marcador.p] = true; });
@@ -1406,7 +2427,7 @@
     if (!L.ativo) return;
     var sessao = L.sessao;
     pedido.pagina = pagina;
-    enviar(enderecoDoLivro("/grifo"), pedido).then(function (dados) {
+    gravarMarcacao("grifo", pedido).then(function (dados) {
       if (sessao !== L.sessao) return;
       if (dados.grifos && dados.grifos.length) L.grifos[pagina] = dados.grifos;
       else delete L.grifos[pagina];
@@ -1433,6 +2454,63 @@
       L.grifos[p].forEach(function (grifo) { if (String(grifo.id) === String(id)) achado = grifo; });
     });
     return achado;
+  }
+
+  // ---------------------------------------------------------------- notas
+  /* A nota da pagina e a mesma do computador: uma por pagina. */
+  function notaDa(pagina) {
+    var achada = "";
+    (L.notas || []).forEach(function (nota) { if (nota.p === pagina) achada = nota.x || ""; });
+    return achada;
+  }
+
+  function refletirNota() {
+    var botao = $("btn-nota");
+    var anotada = !!(L.ativo && notaDa(L.pagina));
+    botao.classList.toggle("ativo", anotada);
+    botao.setAttribute("aria-pressed", anotada ? "true" : "false");
+    botao.setAttribute("aria-label", anotada ? "Ver ou mudar a nota desta página"
+                                             : "Escrever uma nota nesta página");
+  }
+
+  function escreverNota(pagina) {
+    if (!L.ativo || L.posicionando) return;
+    var atual = notaDa(pagina), campo = $("campo-nota");
+    L.notaEm = pagina;
+    $("rotulo-nota").textContent = "Nota da página " + numero(pagina + 1);
+    // O que foi digitado e nao salvo (o painel fechou sem querer) volta.
+    campo.value = L.rascunho && L.rascunho.p === pagina ? L.rascunho.x : atual;
+    $("nota-apagar").hidden = !atual;
+    $("nota-salvar").disabled = false;
+    mostrarPainel("painel-escrever");
+    if (!atual) setTimeout(function () { campo.focus(); }, 60);
+  }
+
+  /* Grava (ou apaga, com o texto vazio) a nota da pagina. `depois(ok)`. */
+  function salvarNota(pagina, texto, calado, depois) {
+    if (!L.ativo) return;
+    var sessao = L.sessao, antes = notaDa(pagina);
+    texto = String(texto || "").trim();
+    if (texto === antes) { if (depois) depois(true); return; }
+    gravarMarcacao("nota", { pagina: pagina, texto: texto }).then(function (dados) {
+      if (sessao !== L.sessao) return;
+      L.notas = dados.notas || [];
+      L.assinaturaMarcacoes = "";
+      if (L.rascunho && L.rascunho.p === pagina) L.rascunho = null;
+      refletirNota();
+      if (painelAberto === "painel-sumario") desenharAba();
+      if (depois) depois(true);
+      if (calado) return;
+      if (texto) avisar("Nota da página " + numero(pagina + 1) + " salva.", { duracao: 1800 });
+      else {
+        avisar("Nota da página " + numero(pagina + 1) + " apagada.",
+               { rotulo: "Desfazer", acao: function () { salvarNota(pagina, antes, true); }, duracao: 5000 });
+      }
+    }).catch(function (erro) {
+      if (sessao !== L.sessao) return;
+      avisar(erro.message);
+      if (depois) depois(false);
+    });
   }
 
   // ------------------------------------------ selecao de texto e barra de cores
@@ -2190,6 +3268,12 @@
   }
   function ocultarPainel() {
     if (!painelAberto) return;
+    if (painelAberto === "painel-escrever" && L.ativo && L.notaEm != null) {
+      // Fechou sem salvar: o texto digitado fica de rascunho ate o livro fechar.
+      var digitado = $("campo-nota").value;
+      L.rascunho = digitado.trim() !== notaDa(L.notaEm) ? { p: L.notaEm, x: digitado } : null;
+      $("campo-nota").blur();
+    }
     $(painelAberto).hidden = true;
     $("veu").hidden = true;
     document.body.classList.remove("travado");
@@ -2232,6 +3316,8 @@
   var DESENHO_FITA = "M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z";
   var DESENHO_X = "M6 6l12 12M18 6L6 18";
   var DESENHO_LIXEIRA = "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6";
+  var DESENHO_LAPIS = "M4 20h4L19 9l-4-4L4 16zM13 7l4 4";
+  var DESENHO_BAIXAR = "M12 4v11M7 11l5 5 5-5M5 20h14";
   function icone(desenho) {
     var svg = document.createElementNS(NS_SVG, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -2309,6 +3395,15 @@
   function desenharGrifos() {
     var lista = $("lista-grifos");
     lista.textContent = "";
+    var atual = L.pagina, anotada = !!notaDa(atual);
+    var topo = criar("button", "acao-topo");
+    topo.type = "button";
+    topo.appendChild(icone(DESENHO_LAPIS));
+    topo.appendChild(criar("span", null, (anotada ? "Ver a nota da página " : "Escrever nota na página ") + numero(atual + 1)));
+    topo.addEventListener("click", function () {
+      ocultarPainelEVoltar(function () { escreverNota(atual); });
+    });
+    lista.appendChild(topo);
     var itens = [];
     Object.keys(L.grifos).forEach(function (p) {
       L.grifos[p].forEach(function (grifo) { itens.push({ p: Number(p), a: grifo.a, grifo: grifo }); });
@@ -2317,8 +3412,9 @@
     itens.sort(function (x, y) { return (x.p - y.p) || (x.a - y.a); });
     if (!itens.length) {
       lista.appendChild(criar("p", "vazio",
-        L.imagem ? "Os grifos e as notas deste livro, feitos no computador, aparecem aqui."
-                 : "Nenhum grifo ainda. Para grifar, segure o dedo sobre uma palavra, ajuste a seleção e " +
+        L.imagem ? "Nenhuma nota ainda. As notas e os grifos deste livro, feitos aqui ou no computador, " +
+                   "aparecem nesta lista."
+                 : "Nenhum grifo ou nota ainda. Para grifar, segure o dedo sobre uma palavra, ajuste a seleção e " +
                    "escolha uma cor. Os grifos e as notas do computador também aparecem aqui."));
       return;
     }
@@ -2340,8 +3436,10 @@
         partes = itemDeMarca(function () {
           ocultarPainelEVoltar(function () {
             irParaPagina(entrada.p);
-            mostrarNota("Nota da página " + numero(entrada.p + 1), entrada.nota);
+            escreverNota(entrada.p);
           });
+        }, "Apagar a nota da página " + numero(entrada.p + 1), DESENHO_LIXEIRA, function () {
+          salvarNota(entrada.p, "");
         });
         partes.ir.appendChild(criar("span", "trecho nota", entrada.nota));
         rotulo = "Nota · página " + numero(entrada.p + 1);
@@ -2394,6 +3492,9 @@
     $("linha-menos").disabled = prefs.linha <= LINHA_MIN + 0.001;
     $("linha-mais").disabled = prefs.linha >= LINHA_MAX - 0.001;
     $("hifenizar").checked = !!prefs.hifenizar;
+    $("grupo-tela-acesa").hidden = !podeTelaAcesa;
+    $("tela-acesa").checked = !!prefs.telaAcesa;
+    refletirBaixados();
     var brilho = $("brilho");
     brilho.value = String(prefs.brilho);
     brilho.style.setProperty("--feito", (prefs.brilho / MAX_BRILHO * 100).toFixed(1) + "%");
@@ -2527,13 +3628,80 @@
     pintarBarraDoSistema();
     refletirAjustes();
     limparEndereco();
-    carregarAparelho();
     // Guarda no celular a pagina "conectar", para aparecer no lugar do erro
-    // do navegador quando o computador nao responder (so por https).
+    // do navegador quando o computador nao responder, e entrega os livros
+    // baixados (so por https).
     if ("serviceWorker" in navigator && window.isSecureContext) {
-      navigator.serviceWorker.register("/sw.js").catch(function () { /* sem guarda */ });
+      F.guardiao = navigator.serviceWorker.register("/sw.js").catch(function () { return null; /* sem guarda */ });
     }
     $("btn-sair-aparelho").addEventListener("click", sairDoAparelho);
+
+    // ---- sem o computador
+    $("fora-tentar").addEventListener("click", function () {
+      avisar("Procurando o computador…", { duracao: 1800 });
+      sondar();
+    });
+    $("fora-conectar").addEventListener("click", function () { location.href = "/conectar.html"; });
+    $("resumo-baixados").addEventListener("click", function () {
+      mostrarPainel("painel-baixados");
+      desenharBaixados();
+    });
+    $("baixados-apagar").addEventListener("click", function () {
+      if (!window.confirm("Remover do celular todos os livros baixados? Eles continuam na " +
+                          "biblioteca do computador.")) return;
+      listaDeBaixados().forEach(function (item) { removerBaixado(item.id, true); });
+    });
+    $("btn-baixar").addEventListener("click", function () {
+      if (!L.ativo) return;
+      if (F.baixando && F.baixando.id === L.id) cancelarDownload();
+      else if (baixado(L.id)) removerBaixado(L.id);
+      else baixarLivro({ id: L.id, titulo: L.meta.titulo });
+    });
+    $("tela-acesa").addEventListener("change", function () {
+      prefs.telaAcesa = this.checked;
+      guardar(CHAVE_PREFS, prefs);
+      avisarTrava = this.checked;
+      acertarTelaAcesa();
+    });
+
+    // ---- revisao
+    $("btn-revisao").addEventListener("click", function () {
+      E.rolagem = window.scrollY;
+      location.hash = "#/revisao";
+    });
+    $("rev-voltar").addEventListener("click", voltarParaEstante);
+    $("rev-mostrar").addEventListener("click", mostrarVerso);
+    $("rev-abrir").addEventListener("click", abrirOrigemDoCartao);
+    $("rev-notas").addEventListener("click", function (evento) {
+      var botao = evento.target.closest("button[data-nota]");
+      if (botao) responderCartao(Number(botao.getAttribute("data-nota")));
+    });
+
+    // ---- notas
+    $("btn-nota").addEventListener("click", function () {
+      if (L.ativo && !L.posicionando) escreverNota(L.pagina);
+    });
+    $("form-nota").addEventListener("submit", function (evento) {
+      evento.preventDefault();
+      if (!L.ativo || L.notaEm == null) { fecharPainel(); return; }
+      var botao = $("nota-salvar"), pagina = L.notaEm;
+      botao.disabled = true;
+      salvarNota(pagina, $("campo-nota").value, false, function (ok) {
+        botao.disabled = false;
+        if (!ok) return;                    // nao gravou: o texto continua na tela
+        $("campo-nota").value = notaDa(pagina);
+        if (painelAberto === "painel-escrever") fecharPainel();
+      });
+    });
+    $("nota-apagar").addEventListener("click", function () {
+      if (!L.ativo || L.notaEm == null) return;
+      var pagina = L.notaEm;
+      salvarNota(pagina, "", false, function (ok) {
+        if (!ok) return;
+        $("campo-nota").value = "";
+        if (painelAberto === "painel-escrever") fecharPainel();
+      });
+    });
 
     // ---- estante
     var timerBusca = 0;
@@ -2874,7 +4042,9 @@
     window.addEventListener("popstate", aoMudarHistorico);
     window.addEventListener("hashchange", aoMudarHistorico);
     document.addEventListener("visibilitychange", function () {
+      acertarTelaAcesa();                    // o sistema solta a trava quando o aplicativo sai da frente
       if (document.hidden) { salvarPosicao(true); return; }
+      if (F.fora) sondar();
       if (L.ativo) {
         L.ultimaAtividade = Date.now();
         pedirVisiveis();
@@ -2885,14 +4055,18 @@
           if (N.bloco && N.bloco.parentNode) falarParte(); else seguirNarracao(1);
         }
       }
-      else carregarEstante();
+      else if (!$("tela-estante").hidden) carregarEstante();
     });
     window.addEventListener("pagehide", function () {
       salvarPosicao(true);
       // Sem isto a voz continuaria falando depois de a pagina ser fechada.
       if (N.ativa) { try { window.speechSynthesis.cancel(); } catch (erro) { /* nada falando */ } }
     });
-    window.addEventListener("online", function () { if (L.ativo) pedirVisiveis(); else carregarEstante(); });
+    window.addEventListener("online", function () {
+      if (F.fora) sondar();
+      if (L.ativo) pedirVisiveis();
+      else if (!$("tela-estante").hidden) carregarEstante();
+    });
     document.addEventListener("keydown", function (evento) {
       if (evento.key === "Escape") { fecharPainel(); return; }
       // Teclado ligado ao celular ou tablet: setas e espaco viram a folha.
@@ -2908,8 +4082,16 @@
       }
     });
 
-    var id = rotaAtual();
-    if (id) abrirLivro(id); else mostrarEstante();
+    // O que este aparelho tem guardado (livros baixados, fila de envio) e
+    // lido antes da primeira tela: e o que decide o que fazer sem o computador.
+    carregarGuardados().then(function () {
+      refletirBaixados();
+      carregarAparelho();
+      var id = rotaAtual();
+      if (id) abrirLivro(id);
+      else if (naRevisao()) mostrarRevisao();
+      else mostrarEstante();
+    });
   }
 
   /* Fecha o painel e SO ENTAO navega: o history.back() do fechamento e

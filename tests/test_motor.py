@@ -1390,5 +1390,300 @@ class TestTituloPeloSumarioImpresso(unittest.TestCase):
         self.assertTrue(outro[0].texto.startswith("Revisando nosso codigo"))
 
 
+def _livro_de_prosa(montar, paginas=6, pagina_do_teste=2):
+    """Livro de texto corrido; `montar(pg)` desenha a pagina do teste."""
+    doc = fitz.open()
+    for n in range(paginas):
+        pg = doc.new_page()
+        if n == pagina_do_teste:
+            montar(pg)
+        else:
+            pg.insert_textbox(fitz.Rect(72, 80, 523, 700), FRASE * 12, fontsize=11,
+                              fontname="tiro")
+    return doc
+
+
+class TestVersos(unittest.TestCase):
+    """Poema: cada verso fica na sua linha; prosa nunca e picada."""
+
+    VERSOS = ["Joao amava Teresa que amava Raimundo",
+              "Que amava Maria que amava Joaquim",
+              "Que amava Lili que nao amava ninguem",
+              "Joao foi para os Estados Unidos"]
+
+    def _pagina(self, fonte):
+        def montar(pg):
+            pg.insert_textbox(fitz.Rect(72, 80, 523, 200), FRASE * 3, fontsize=11,
+                              fontname="tiro")
+            pg.insert_text((110, 240), "\n".join(self.VERSOS), fontsize=11, fontname=fonte)
+            pg.insert_textbox(fitz.Rect(72, 330, 523, 460), FRASE * 3, fontsize=11,
+                              fontname="tiro")
+        return _blocos(_livro_de_prosa(montar), 2)
+
+    def test_versos_em_italico_ficam_um_por_linha(self):
+        blocos = self._pagina("tiit")
+        versos = [b.texto for b in blocos if b.tipo == "citacao"]
+        self.assertEqual(versos, self.VERSOS)
+        # A prosa em volta continua inteira.
+        prosa = [b for b in blocos if b.tipo == "paragrafo"]
+        self.assertEqual(len(prosa), 2)
+
+    def test_linhas_curtas_sem_italico_nao_sao_verso(self):
+        blocos = self._pagina("tiro")
+        self.assertFalse([b for b in blocos if b.tipo == "citacao"
+                          and b.texto in self.VERSOS])
+
+    def test_paragrafo_em_italico_nao_e_verso(self):
+        # Citacao longa em italico vai ate a margem direita: e prosa.
+        def montar(pg):
+            pg.insert_textbox(fitz.Rect(72, 80, 523, 200), FRASE * 3, fontsize=11,
+                              fontname="tiro")
+            pg.insert_textbox(fitz.Rect(72, 240, 523, 400), FRASE * 3, fontsize=11,
+                              fontname="tiit")
+        blocos = _blocos(_livro_de_prosa(montar), 2)
+        self.assertLessEqual(len([b for b in blocos if b.texto]), 3)
+
+
+class TestSumarioEBibliografia(unittest.TestCase):
+    """Sumario impresso e lista de referencias: uma entrada por linha."""
+
+    ENTRADAS = ["1.1 Instalando o Python . . . . . . . . . . . . . . . . . 3",
+                "1.2 Primeiro programa . . . . . . . . . . . . . . . . . . 7",
+                "1.3 Variaveis e tipos de dados . . . . . . . . . . . . . 12",
+                "1.4 Entrada de dados pelo teclado e uso do console do navegador que vem no",
+                "Chrome . . . . . . . . . . . . . . . . . . . . . . . . . 18",
+                "1.5 Operadores . . . . . . . . . . . . . . . . . . . . . 22",
+                "1.6 Condicoes . . . . . . . . . . . . . . . . . . . . . . 27",
+                "1.7 Repeticoes . . . . . . . . . . . . . . . . . . . . . 31"]
+
+    def test_cada_entrada_do_sumario_e_um_paragrafo(self):
+        def montar(pg):
+            pg.insert_text((72, 80), "Sumario", fontsize=16, fontname="hebo")
+            pg.insert_text((72, 120), "\n".join(self.ENTRADAS), fontsize=11, fontname="tiro")
+        textos = [b.texto for b in _blocos(_livro_de_prosa(montar), 2) if b.texto]
+        entradas = [t for t in textos if t[:1].isdigit()]
+        self.assertEqual(len(entradas), 7)
+        self.assertTrue(entradas[0].startswith("1.1 Instalando o Python"))
+        # A entrada que nao coube numa linha continua inteira.
+        quebrada = [t for t in entradas if t.startswith("1.4")][0]
+        self.assertIn("que vem no Chrome", quebrada)
+        self.assertFalse([t for t in textos if t.startswith("Chrome")])
+
+    def test_forma_de_sumario(self):
+        from services.reflow import _forma_de_sumario
+        self.assertTrue(_forma_de_sumario(self.ENTRADAS))
+        # Prosa: linhas que continuam em minuscula e terminam frase.
+        prosa = ["Este e um paragrafo de teste com texto suficiente para",
+                 "ocupar a largura inteira da coluna e quebrar em varias",
+                 "linhas seguidas. Outra frase vem logo depois desta e",
+                 "continua na linha de baixo, como em qualquer livro.",
+                 "Mais um paragrafo comeca aqui e segue pela pagina,",
+                 "sem nenhuma cara de sumario ou de indice remissivo,",
+                 "ate o fim da pagina."]
+        self.assertFalse(_forma_de_sumario(prosa))
+        self.assertFalse(_forma_de_sumario(self.ENTRADAS[:3]))      # pouca linha
+
+    def test_pagina_de_prosa_nao_e_sumario(self):
+        motor = MotorReflow(_livro_de_prosa(lambda pg: None))
+        self.assertFalse(motor._pagina_de_sumario(1))
+
+    REFERENCIAS = [
+        "ALMEIDA, Joao. Historia da tipografia no Brasil e seus primeiros impressores, com notas",
+        "e comentarios de varios autores convidados. Sao Paulo: Editora Teste de Livros, 2019.",
+        "BARBOSA, Maria; COSTA, Pedro. O livro e a leitura: ensaios sobre a pagina impressa e o",
+        "que veio depois dela nas telas de hoje. Rio de Janeiro: Outra Editora de Livros, 2015.",
+        "CARVALHO, Ana. Manual de diagramacao para quem nunca diagramou nada na vida e quer",
+        "aprender sem sofrer com os programas. Porto Alegre: Mais Uma Editora do Sul, 2021.",
+        "DUARTE, Luis. A arte de compor paginas de livro. Curitiba: Editora do Sul, 2008."]
+
+    def test_cada_referencia_e_um_paragrafo(self):
+        def montar(pg):
+            pg.insert_text((72, 80), "Referencias", fontsize=16, fontname="hebo")
+            pg.insert_text((72, 120), "\n".join(self.REFERENCIAS), fontsize=11,
+                           fontname="tiro")
+        textos = [b.texto for b in _blocos(_livro_de_prosa(montar), 2) if b.tipo == "paragrafo"]
+        self.assertEqual(len(textos), 4)
+        self.assertTrue(textos[0].startswith("ALMEIDA, Joao."))
+        self.assertTrue(textos[0].endswith("Editora Teste de Livros, 2019."))
+        self.assertTrue(textos[3].startswith("DUARTE, Luis."))
+
+    def test_sigla_no_meio_da_prosa_nao_parte_o_paragrafo(self):
+        # Uma linha so que comeca com sigla nao faz da pagina uma bibliografia.
+        linhas = ["O relatorio foi publicado pela organizacao no ano passado e citado pela",
+                  "ONU. A repercussao foi grande em varios paises, e o texto acabou sendo",
+                  "traduzido para outras linguas logo em seguida, com apoio de editoras."]
+
+        def montar(pg):
+            pg.insert_text((72, 120), "\n".join(linhas), fontsize=11, fontname="tiro")
+        textos = [b.texto for b in _blocos(_livro_de_prosa(montar), 2) if b.tipo == "paragrafo"]
+        self.assertEqual(len(textos), 1)
+
+
+class TestTituloDeCapituloNumerado(unittest.TestCase):
+    """"1. O texto e a pagina" em letra grande e titulo, nao item de lista."""
+
+    def test_numero_e_ponto_em_letra_grande_e_titulo(self):
+        def montar(pg):
+            pg.insert_text((72, 110), "1. O texto e a pagina", fontsize=22, fontname="hebo")
+            pg.insert_textbox(fitz.Rect(72, 150, 523, 400), FRASE * 5, fontsize=11,
+                              fontname="tiro")
+        blocos = _blocos(_livro_de_prosa(montar), 2)
+        achado = [b for b in blocos if b.texto == "1. O texto e a pagina"]
+        self.assertEqual([b.tipo for b in achado], ["titulo"])
+
+    def test_lista_numerada_no_tamanho_do_texto_continua_lista(self):
+        itens = ["1. Abra o arquivo no leitor.", "2. Escolha o tamanho da letra.",
+                 "3. Leia ate o fim do capitulo."]
+
+        def montar(pg):
+            pg.insert_textbox(fitz.Rect(72, 80, 523, 200), FRASE * 3, fontsize=11,
+                              fontname="tiro")
+            _uma_linha_por_bloco(pg, itens, y=240, passo=30)
+        blocos = _blocos(_livro_de_prosa(montar), 2)
+        self.assertEqual([b.texto for b in blocos if b.tipo == "lista"], itens)
+        self.assertFalse([b for b in blocos if b.tipo == "titulo"])
+
+
+def _bloco_ocr(linhas, corpo=11.0, y=100.0, passo=16.0):
+    """Bloco como `ocr.blocos_da_pagina` entrega: linhas (x1, texto[, razao])."""
+    saida = []
+    for indice, item in enumerate(linhas):
+        x1, texto = item[0], item[1]
+        razao = item[2] if len(item) > 2 else 1.0
+        topo = y + indice * passo
+        saida.append({"bbox": (72.0, topo, float(x1), topo + 12.0),
+                      "spans": [{"text": texto, "size": round(corpo * razao, 2),
+                                 "flags": 0, "font": "OCR"}]})
+    return {"type": 0,
+            "bbox": (72.0, y, max(l["bbox"][2] for l in saida), saida[-1]["bbox"][3]),
+            "lines": saida}
+
+
+class TestTitulosDoLivroEscaneado(unittest.TestCase):
+    """Livro so de imagem, lido pelo OCR: o sumario impresso diz o que e titulo."""
+
+    SUMARIO = ["Sumario",
+               "3.1 Estruturas de dados e sequencias . . . . . 120",
+               "3.2 Funcoes . . . . . 140",
+               "Semantica da linguagem . . . . . 150",
+               "3.3 Arquivos e o sistema operacional . . . . . 160",
+               "3.4 Conclusao . . . . . 171",
+               "4.1 O ndarray do NumPy . . . . . 180",
+               "4.2 Funcoes universais . . . . . 190"]
+    PROSA = [(520, "Este capitulo apresentou as ferramentas principais para trabalhar com os dados"),
+             (520, "no dia a dia de quem analisa informacoes e precisa conferir cada resultado"),
+             (520, "antes de seguir adiante com o restante do trabalho que ainda esta por vir no"),
+             (300, "livro, sem pressa nenhuma.")]
+    SECAO = [(160, "3.4 Conclusao"),
+             (520, "De posse agora dessas ferramentas, podemos seguir para o proximo capitulo do"),
+             (520, "livro e continuar aprendendo com exemplos praticos de analise de dados reais"),
+             (250, "tirados da internet.")]
+
+    def _paginas(self, corpo):
+        return {
+            0: [_bloco_ocr([(400, t) for t in self.SUMARIO], corpo)],
+            2: [_bloco_ocr(self.PROSA, corpo, y=100),
+                _bloco_ocr(self.SECAO, corpo, y=200),
+                _bloco_ocr([(210, "Semantica da linguagem")], corpo, y=300),
+                _bloco_ocr(self.PROSA, corpo, y=350)],
+        }
+
+    def _motor(self, com_sumario=True):
+        from unittest import mock
+        doc = fitz.open()
+        for _n in range(6):
+            doc.new_page()
+
+        def reconhecer(pagina, corpo=11.0):
+            paginas = self._paginas(corpo)
+            if not com_sumario:
+                paginas.pop(0)
+            return paginas.get(pagina.number, [_bloco_ocr(self.PROSA, corpo)])
+
+        for alvo, troca in (("services.ocr.disponivel", {"return_value": True}),
+                            ("services.ocr.blocos_da_pagina", {"side_effect": reconhecer})):
+            remendo = mock.patch(alvo, **troca)
+            remendo.start()
+            self.addCleanup(remendo.stop)
+        motor = MotorReflow(doc)
+        motor.escaneado_com_texto = True
+        motor.invalidar_cache()
+        return motor
+
+    def test_le_o_sumario_reconhecido(self):
+        numeradas, nomes = self._motor()._sumario_do_escaneado()
+        self.assertEqual(numeradas.get("3.4"), "conclusao")
+        self.assertEqual(numeradas.get("3.1"), "estruturas de dados e sequencias")
+        self.assertIn("semantica da linguagem", nomes)
+
+    def test_titulo_numerado_sai_do_paragrafo(self):
+        blocos = self._motor().pagina(2).blocos
+        titulos = [(b.texto, b.nivel) for b in blocos if b.tipo == "titulo"]
+        self.assertIn(("3.4 Conclusao", 2), titulos)
+        depois = blocos[[b.texto for b in blocos].index("3.4 Conclusao") + 1]
+        self.assertEqual(depois.tipo, "paragrafo")
+        self.assertTrue(depois.texto.startswith("De posse agora dessas ferramentas"))
+        self.assertTrue(depois.texto.endswith("tirados da internet."))
+
+    def test_subsecao_sem_numero_vira_titulo_pelo_sumario(self):
+        blocos = self._motor().pagina(2).blocos
+        self.assertIn("Semantica da linguagem",
+                      [b.texto for b in blocos if b.tipo == "titulo"])
+        # Sem sumario para confirmar, a linha curta continua texto comum.
+        blocos = self._motor(com_sumario=False).pagina(2).blocos
+        self.assertNotIn("Semantica da linguagem",
+                         [b.texto for b in blocos if b.tipo == "titulo"])
+
+    def test_sumario_reconhecido_fica_uma_entrada_por_linha(self):
+        textos = [b.texto for b in self._motor().pagina(0).blocos if b.tipo != "aviso"]
+        self.assertEqual(len([t for t in textos if t[:1].isdigit()]), 6)
+        self.assertFalse([t for t in textos if "Funcoes" in t and "Arquivos" in t])
+
+    def test_titulo_conhecido_nao_confunde_tabela_nem_frase(self):
+        motor = self._motor()
+        self.assertTrue(motor._titulo_conhecido("3.4 Conclusao"))
+        self.assertTrue(motor._titulo_conhecido("3.4 Conclusão"))        # acento do OCR
+        self.assertFalse(motor._titulo_conhecido("3.4 Outro assunto qualquer"))
+        self.assertFalse(motor._titulo_conhecido("0.75 d"))
+        self.assertFalse(motor._titulo_conhecido("Semantica da linguagem."))
+
+    def test_corpo_pela_prosa_ignora_a_letra_miuda(self):
+        from services.reflow import _corpo_pela_prosa
+        # Pagina com mais codigo (letra 8) que prosa (letra 10): a referencia
+        # e a prosa, e o titulo em 13 continua maior que o corpo.
+        codigo = _bloco_ocr([(300, "In [%d]: x = %d" % (n, n)) for n in range(8)], 11.0)
+        for linha in codigo["lines"]:
+            linha["spans"][0]["size"] = 8.0
+        prosa = _bloco_ocr(self.PROSA, 11.0)
+        for linha in prosa["lines"]:
+            linha["spans"][0]["size"] = 10.0
+        titulo = _bloco_ocr([(200, "3.4 Conclusao")], 11.0)
+        titulo["lines"][0]["spans"][0]["size"] = 13.0
+        _corpo_pela_prosa([codigo, prosa, titulo], 11.0)
+        self.assertEqual(prosa["lines"][0]["spans"][0]["size"], 11.0)
+        self.assertAlmostEqual(titulo["lines"][0]["spans"][0]["size"], 14.3, places=1)
+        self.assertLess(codigo["lines"][0]["spans"][0]["size"], 9.5)
+
+    def test_rotulos_de_eixo_vao_para_o_recorte(self):
+        from services.reflow import _absorver_fragmentos
+        eixo = [(False, _bloco_ocr([(90, t)], y=100 + 20 * i))
+                for i, t in enumerate(["1.0", "0.8", "0.6", "0.4"])]
+        frase = (False, _bloco_ocr(self.PROSA, y=300))
+        marcas = [m for m, _b in _absorver_fragmentos(eixo + [frase])]
+        self.assertEqual(marcas, [True, True, True, True, False])
+        # Um numero sozinho e o numero da pagina: continua no texto.
+        pagina = (False, _bloco_ocr([(90, "171")], y=700))
+        marcas = [m for m, _b in _absorver_fragmentos([frase, pagina])]
+        self.assertEqual(marcas, [False, False])
+        # Titulo conhecido ao lado de codigo nunca vai para o recorte.
+        codigo = (True, _bloco_ocr([(300, "In [3]: x = 1")], y=100))
+        titulo = (False, _bloco_ocr([(160, "3.4 Conclusao")], y=130))
+        marcas = [m for m, _b in _absorver_fragmentos([codigo, titulo])]
+        self.assertEqual(marcas, [True, True])
+        marcas = [m for m, _b in _absorver_fragmentos(
+            [codigo, titulo], lambda texto: texto == "3.4 Conclusao")]
+        self.assertEqual(marcas, [True, False])
+
+
 if __name__ == "__main__":
     unittest.main()

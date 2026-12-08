@@ -20,8 +20,15 @@ O `cloudflared` nao vem dentro do Lumina (sao 55 MB). E baixado na primeira
 vez, da pagina oficial de versoes no GitHub, e so e aceito se o SHA-256 do
 arquivo bater com o publicado ali. Fica em %APPDATA%\\Lumina\\ferramentas.
 
+ENDERECO FIXO (opcional): quem tem uma conta na Cloudflare e um dominio la
+pode criar um tunel com nome ("Zero Trust > Networks > Tunnels"), apontar um
+endereco dele para http://localhost:8765 e colar aqui a chave do tunel. O
+endereco passa a ser sempre o mesmo: os aparelhos pareados continuam valendo
+e o atalho da tela inicial nunca quebra.
+
     tunel = Tunel(ao_mudar=...)
     tunel.ligar(porta)        # nao bloqueia; acompanha por tunel.estado
+    tunel.ligar(porta, {"endereco": "https://ler.exemplo.com", "token": "eyJ..."})
     tunel.desligar()
 """
 import hashlib
@@ -43,10 +50,35 @@ PARADO, BAIXANDO, LIGANDO, ATIVO, ERRO = "parado", "baixando", "ligando", "ativo
 URL_VERSOES = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest"
 _AGENTE = "Lumina"
 _RE_ENDERECO = re.compile(r"https://[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com")
+_RE_DOMINIO = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,24}$")
+_RE_TOKEN = re.compile(r"^[A-Za-z0-9_=-]{80,600}$")
 _ESPERA_ENDERECO = 45            # segundos ate o cloudflared dizer o endereco
 _ESPERA_NO_AR = 40               # segundos ate o endereco responder de fato
 _TAMANHO_MINIMO = 5 * 1024 * 1024
 _TAMANHO_MAXIMO = 200 * 1024 * 1024
+
+
+def normalizar_endereco(texto):
+    """"ler.exemplo.com/" -> "https://ler.exemplo.com". "" se nao for um
+    endereco de site (so o nome: sem caminho, porta ou usuario)."""
+    texto = (texto or "").strip().lower()
+    if texto.startswith("http://"):
+        texto = texto[len("http://"):]
+    elif texto.startswith("https://"):
+        texto = texto[len("https://"):]
+    texto = texto.rstrip("/")
+    if not _RE_DOMINIO.match(texto):
+        return ""
+    return "https://" + texto
+
+
+def extrair_token(texto):
+    """A chave do tunel, mesmo quando a pessoa cola o comando inteiro que o
+    painel da Cloudflare mostra ("cloudflared.exe service install eyJ...")."""
+    for pedaco in reversed((texto or "").replace('"', " ").split()):
+        if _RE_TOKEN.match(pedaco):
+            return pedaco
+    return ""
 
 
 class ErroDoTunel(Exception):
@@ -138,6 +170,7 @@ class Tunel:
         self.estado = PARADO
         self.url = None
         self.progresso = 0.0             # do download, 0..1
+        self.fixo = False                # usando o endereco fixo da pessoa?
         self.mensagem = ""               # o que deu errado (estado ERRO)
         # Chamado sem argumentos, numa thread de trabalho, a cada mudanca.
         self.ao_mudar = ao_mudar
@@ -169,8 +202,15 @@ class Tunel:
             raise _Cancelado()
 
     # ----------------------------------------------------------- ligar/desligar
-    def ligar(self, porta):
-        """Comeca a abrir o endereco publico para o servidor em `porta`."""
+    def ligar(self, porta, fixo=None):
+        """Comeca a abrir o endereco publico para o servidor em `porta`.
+
+        `fixo` = {"endereco": "https://...", "token": "..."} usa o tunel com
+        nome da propria pessoa (endereco que nao muda); sem ele, um endereco
+        temporario.
+        """
+        if fixo and not (fixo.get("endereco") and fixo.get("token")):
+            fixo = None
         with self._trava:
             if self.estado in (BAIXANDO, LIGANDO, ATIVO):
                 return
@@ -178,8 +218,9 @@ class Tunel:
             geracao = self._geracao
             self.estado = LIGANDO if instalado() else BAIXANDO
             self.url, self.mensagem, self.progresso = None, "", 0.0
+            self.fixo = bool(fixo)
         self._avisar()
-        threading.Thread(target=self._trabalhar, args=(int(porta), geracao),
+        threading.Thread(target=self._trabalhar, args=(int(porta), geracao, fixo),
                          daemon=True, name="lumina-tunel").start()
 
     def desligar(self):
@@ -205,14 +246,14 @@ class Tunel:
             except Exception:
                 pass
 
-    def _trabalhar(self, porta, geracao):
+    def _trabalhar(self, porta, geracao, fixo=None):
         try:
             if not instalado():
                 self._mudar(geracao, BAIXANDO)
                 self._baixar(geracao)
             self._conferir(geracao)
             self._mudar(geracao, LIGANDO)
-            self._abrir(porta, geracao)
+            self._abrir(porta, geracao, fixo)
         except _Cancelado:
             pass
         except ErroDoTunel as erro:
@@ -287,10 +328,22 @@ class Tunel:
                 pass
 
     # ------------------------------------------------------------------- tunel
-    def _abrir(self, porta, geracao):
-        comando = [caminho_do_programa(), "tunnel", "--no-autoupdate",
-                   "--url", f"http://127.0.0.1:{porta}"]
+    @staticmethod
+    def _comando(porta, fixo=None):
+        """(comando, variaveis de ambiente extras) do cloudflared."""
+        if fixo:
+            # A chave vai pelo ambiente: na linha de comando qualquer programa
+            # da maquina a leria na lista de processos.
+            return ([caminho_do_programa(), "tunnel", "--no-autoupdate", "run"],
+                    {"TUNNEL_TOKEN": fixo["token"]})
+        return ([caminho_do_programa(), "tunnel", "--no-autoupdate",
+                 "--url", f"http://127.0.0.1:{porta}"], {})
+
+    def _abrir(self, porta, geracao, fixo=None):
+        comando, extras = self._comando(porta, fixo)
         opcoes = {}
+        if extras:
+            opcoes["env"] = dict(os.environ, **extras)
         if sys.platform == "win32":
             opcoes["creationflags"] = 0x08000000             # CREATE_NO_WINDOW
         try:
@@ -308,7 +361,8 @@ class Tunel:
                 raise _Cancelado()
             self._processo, self._job = processo, job
 
-        achado = {"url": None, "registrado": False}
+        achado = {"url": fixo["endereco"] if fixo else None, "registrado": False,
+                  "recusado": False}
         chegou = threading.Event()
 
         def ler():
@@ -320,6 +374,8 @@ class Tunel:
                             achado["url"] = endereco.group(0)
                     if "Registered tunnel connection" in linha:
                         achado["registrado"] = True
+                    if "token is not valid" in linha or "Unauthorized" in linha:
+                        achado["recusado"] = True
                     if achado["url"] and achado["registrado"]:
                         chegou.set()
             except Exception:
@@ -339,13 +395,26 @@ class Tunel:
             if time.monotonic() > limite:
                 break
         self._conferir(geracao)
+        if fixo and (achado["recusado"] or not achado["registrado"]
+                     or processo.poll() is not None):
+            if achado["recusado"]:
+                raise ErroDoTunel("A Cloudflare não aceitou a chave do túnel. Copie a "
+                                  "chave de novo no painel dela e salve em “Endereço fixo”.")
+            raise ErroDoTunel("O túnel do endereço fixo não conectou. Confira a internet "
+                              "deste computador e a chave do túnel.")
         if not achado["url"] or processo.poll() is not None:
             raise ErroDoTunel("A Cloudflare não entregou um endereço. A rede deste "
                               "computador (firewall da empresa, por exemplo) pode estar "
                               "bloqueando o túnel.")
         # O endereco demora alguns segundos para existir na internet. Mostrar
         # o QR antes disso faz o celular guardar "endereco inexistente".
-        self._esperar_no_ar(achado["url"], geracao)
+        no_ar = self._esperar_no_ar(achado["url"], geracao)
+        if fixo and not no_ar:
+            # O tunel conectou, mas o endereco nao chega neste Lumina: no
+            # painel, ele aponta para outro lugar (ou para outra porta).
+            raise ErroDoTunel(f"O túnel conectou, mas {achado['url']} não chega a este "
+                              "Lumina. No painel da Cloudflare, o endereço do túnel deve "
+                              f"apontar para http://localhost:{porta}.")
         self._mudar(geracao, ATIVO, url=achado["url"])
 
     def _esperar_no_ar(self, url, geracao):

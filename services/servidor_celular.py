@@ -27,7 +27,14 @@ Decisoes:
     computador usa (database/biblioteca.py): o que e marcado num lado aparece
     no outro. A posicao de um grifo e o deslocamento em caracteres dentro do
     texto da pagina, montado aqui (_mapa_canonico) com a mesma regra de
-    ui/leitor.py.
+    ui/leitor.py. Idem para a nota de cada pagina (salvar_nota) e para os
+    cartoes de revisao (services/revisao.py): o celular so mostra e responde,
+    a fila e o agendamento sao os do computador.
+  - Livro baixado para ler sem o computador: quem guarda e o navegador do
+    celular (web_celular/app.js e sw.js), so por https e so a pedido da
+    pessoa. Este servidor nao muda por causa disso -- apenas diz, em toda
+    resposta recusada, o motivo (X-Lumina-Motivo): aparelho removido ou
+    bloqueado apaga o que tinha baixado.
 """
 import json
 import os
@@ -85,6 +92,11 @@ _MAX_TERMO_BUSCA = 80
 # Texto do grifo enviado ao celular (a lista mostra so o comeco; o texto
 # inteiro continua no banco).
 _MAX_TRECHO_LISTA = 400
+# Nota de pagina escrita no celular: folga para um resumo comprido, sem deixar
+# um pedido torto gravar um livro inteiro no banco.
+_MAX_NOTA = 10000
+# Cartoes de revisao por pedido (o mesmo lote da janela do computador).
+_MAX_CARTOES_POR_PEDIDO = 50
 # Caractere que guarda o lugar de uma figura no texto da pagina (o mesmo de
 # ui/leitor.py, MARCA_IMAGEM): faz parte da conta dos deslocamentos.
 _MARCA_IMAGEM = "￼"
@@ -101,9 +113,12 @@ _ROTAS = [
     ("marcacoes", re.compile(rf"^/api/livro/{_RE_ID}/marcacoes$")),
     ("marcador", re.compile(rf"^/api/livro/{_RE_ID}/marcador$")),
     ("grifo", re.compile(rf"^/api/livro/{_RE_ID}/grifo$")),
+    ("nota", re.compile(rf"^/api/livro/{_RE_ID}/nota$")),
+    ("revisao", re.compile(r"^/api/revisao$")),
+    ("responder", re.compile(r"^/api/revisao/responder$")),
 ]
 # Rotas que so aceitam POST (gravam no banco).
-_ROTAS_DE_ESCRITA = ("marcador", "grifo")
+_ROTAS_DE_ESCRITA = ("marcador", "grifo", "nota", "responder")
 # Icones: o sistema do celular os busca SEM cookies ao criar o atalho da tela
 # inicial. Sao a marca do aplicativo, nada da biblioteca -- saem sem chave.
 # A pagina "conectar" (com o leitor de QR code) e o arquivo que a guarda no
@@ -172,6 +187,10 @@ class ErroServidor(Exception):
 class _Resposta:
     def __init__(self, corpo=b"", tipo="application/json; charset=utf-8", status=200,
                  cache="no-store", etag=None, imagens_de_fora=False):
+        # Por que o pedido foi recusado (cabecalho X-Lumina-Motivo). O celular
+        # apaga os livros que tinha baixado quando o aparelho perde o acesso,
+        # venha a recusa numa pagina, numa imagem ou num JSON.
+        self.motivo = None
         # A pagina "conectar" testa, com uma imagem, se o endereco novo do
         # Lumina esta no ar: so ela pode buscar imagem em outro endereco.
         self.imagens_de_fora = imagens_de_fora
@@ -328,6 +347,7 @@ class _Manipulador(BaseHTTPRequestHandler):
                                       "motivo": acesso.motivo}, status)
                 else:
                     resposta = dono._pagina_conectar(acesso.motivo, status)
+                resposta.motivo = acesso.motivo
             else:
                 resposta = dono._rotear(metodo, caminho, consulta, corpo, acesso)
         except ErroServidor as erro:
@@ -371,6 +391,8 @@ class _Manipulador(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         # Pela internet o endereco e publico: buscador nenhum deve guarda-lo.
         self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
+        if resposta.motivo:
+            self.send_header("X-Lumina-Motivo", resposta.motivo)
         if resposta.tipo.startswith("text/html"):
             # Texto de livro nunca vira codigo: sem script embutido nem de fora.
             self.send_header("Content-Security-Policy",
@@ -586,9 +608,12 @@ class ServidorCelular:
         # Chamado (numa thread do servidor) quando o celular muda a posicao de
         # um livro: quem liga o servidor pode atualizar a estante.
         self.ao_mudar_posicao = None
-        # Idem, quando o celular marca/desmarca uma pagina ou mexe num grifo:
-        # recebe (id_livro, pagina).
+        # Idem, quando o celular marca/desmarca uma pagina, mexe num grifo ou
+        # escreve a nota de uma pagina: recebe (id_livro, pagina).
         self.ao_mudar_marcacoes = None
+        # Idem, quando um cartao de revisao e respondido no celular: recebe
+        # quantos cartoes ainda vencem hoje.
+        self.ao_mudar_revisao = None
 
         self._http = None
         self._thread = None
@@ -910,8 +935,14 @@ class ServidorCelular:
                     raise ErroServidor(405, "Operação não permitida neste endereço.")
                 if nome == "marcador":
                     return self._gravar_marcador(achado.group(1), corpo)
+                if nome == "nota":
+                    return self._gravar_nota(achado.group(1), corpo)
+                if nome == "responder":
+                    return self._responder_cartao(corpo)
                 return self._gravar_grifo(achado.group(1), corpo)
             self._so_leitura(metodo)
+            if nome == "revisao":
+                return self._revisao()
             if nome == "busca":
                 return self._buscar(achado.group(1), consulta)
             if nome == "marcacoes":
@@ -958,7 +989,8 @@ class ServidorCelular:
             from configuracoes import APP_VERSAO
             dados, _etag = self._ler_estatico("conectar.html")
             pagina = (dados.decode("utf-8").replace("__VERSAO__", APP_VERSAO)
-                      .replace("__MODO__", "fora" if motivo == "fora" else "recusado"))
+                      .replace("__MODO__", "fora" if motivo == "fora" else "recusado")
+                      .replace("__MOTIVO__", motivo if motivo in _RECUSAS else "sem_chave"))
         except Exception:
             pagina = _PAGINA_NEGADA               # instalacao sem o arquivo: o basico
         pagina = pagina.replace("__TITULO__", titulo).replace("__TEXTO__", texto)
@@ -966,8 +998,9 @@ class ServidorCelular:
                          imagens_de_fora=True)
 
     def _guardiao(self):
-        """O arquivo que guarda a pagina "conectar" no celular (sw.js). A
-        versao vai dentro dele: Lumina atualizado, pagina guardada de novo."""
+        """O arquivo que guarda no celular a pagina "conectar" e entrega os
+        livros baixados quando o computador nao responde (sw.js). A versao
+        vai dentro dele: Lumina atualizado, pagina guardada de novo."""
         from configuracoes import APP_VERSAO
         dados, _etag = self._ler_estatico("sw.js")
         corpo = dados.decode("utf-8").replace("__VERSAO__", APP_VERSAO).encode("utf-8")
@@ -1091,7 +1124,8 @@ class ServidorCelular:
                 "minutos": int((livro.get("segundos_lidos") or 0) // 60),
                 "pasta": livro.get("id_pasta"),
             })
-        return _json({"livros": livros, "pastas": self._pastas()})
+        return _json({"livros": livros, "pastas": self._pastas(),
+                      "revisao": self._cartoes_pendentes()})
 
     @staticmethod
     def _pastas():
@@ -1571,6 +1605,12 @@ class ServidorCelular:
                  "x": (grifo.get("trecho") or "")[:_MAX_TRECHO_LISTA]}
                 for grifo in banco.listar_grifos(id_livro, pagina)]
 
+    @staticmethod
+    def _notas_do_livro(banco, id_livro):
+        return [{"p": int(pagina), "x": nota}
+                for pagina, nota in banco.listar_notas(id_livro)
+                if (nota or "").strip()]
+
     def _marcacoes(self, id_livro):
         """Marcadores, grifos e notas do livro -- os mesmos do computador."""
         banco, _livro = self._livro_do_banco(id_livro)
@@ -1581,9 +1621,7 @@ class ServidorCelular:
             "marcadores": [{"p": int(pagina), "r": rotulo}
                            for pagina, rotulo in banco.listar_favoritos(id_livro)],
             "grifos": grifos,
-            "notas": [{"p": int(pagina), "x": nota}
-                      for pagina, nota in banco.listar_notas(id_livro)
-                      if (nota or "").strip()],
+            "notas": self._notas_do_livro(banco, id_livro),
         })
 
     def _pagina_do_pedido(self, dados, livro, id_livro):
@@ -1684,3 +1722,87 @@ class ServidorCelular:
         self._avisar_marcacoes(id_livro, pagina)
         return _json({"ok": True, "pagina": pagina,
                       "grifos": self._grifos_da_pagina(banco, id_livro, pagina)})
+
+    def _gravar_nota(self, id_livro, corpo):
+        """Escreve, troca ou apaga (texto vazio) a nota de uma pagina:
+        {pagina, texto}. E a mesma nota -- uma por pagina -- do leitor do
+        computador, gravada pela mesma funcao do banco.
+
+        `base` (opcional) e o texto que o celular tinha quando a nota foi
+        escrita SEM o computador por perto. Se nesse meio tempo a nota mudou
+        no computador, nada se perde: as duas ficam, uma abaixo da outra.
+        """
+        dados = self._corpo_json(corpo)
+        banco, livro = self._livro_do_banco(id_livro)
+        pagina = self._pagina_do_pedido(dados, livro, id_livro)
+        texto = dados.get("texto", "")
+        base = dados.get("base")
+        if not isinstance(texto, str) or not (base is None or isinstance(base, str)):
+            raise ErroServidor(400, "Nota inválida.")
+        texto = texto.strip()
+        if len(texto) > _MAX_NOTA:
+            raise ErroServidor(400, f"A nota passou de {_MAX_NOTA} letras. Encurte o texto.")
+        atual = (banco.obter_nota(id_livro, pagina) or "").strip()
+        if base is not None and atual and atual != base.strip() and atual != texto:
+            texto = f"{atual}\n\n{texto}"[:_MAX_NOTA] if texto else atual
+        if texto != atual:
+            banco.salvar_nota(id_livro, pagina, texto)
+            self._avisar_marcacoes(id_livro, pagina)
+        return _json({"ok": True, "pagina": pagina, "texto": texto,
+                      "notas": self._notas_do_livro(banco, id_livro)})
+
+    # ---------------------------------------------------------------- revisao
+    # Os cartoes sao os do computador (services/revisao.py): a fila, a ordem e
+    # o agendamento (SM-2) saem das mesmas funcoes que a janela "Revisao" usa.
+    @staticmethod
+    def _cartoes_pendentes():
+        """Quantos cartoes vencem hoje, ja contando os grifos novos (que viram
+        cartao aqui como viram ao abrir a revisao no computador)."""
+        try:
+            from services import revisao
+            revisao.sincronizar_grifos()
+            return int(revisao.contar_pendentes())
+        except Exception:
+            return 0                             # banco antigo, sem a tabela
+
+    def _revisao(self):
+        from services import revisao
+        try:
+            revisao.sincronizar_grifos()
+            cartoes = revisao.cartoes_para_hoje(limite=_MAX_CARTOES_POR_PEDIDO)
+            pendentes = int(revisao.contar_pendentes())
+        except Exception:
+            raise ErroServidor(500, "Não foi possível carregar os cartões de revisão.") from None
+        return _json({
+            "pendentes": pendentes,
+            "cartoes": [{"id": cartao.id_cartao, "frente": cartao.frente,
+                         "verso": cartao.verso,
+                         # So aponta para o livro que ainda esta na estante.
+                         "livro": cartao.id_livro if cartao.titulo_livro is not None else None,
+                         "titulo": cartao.titulo_livro or "",
+                         "pagina": cartao.pagina, "novo": cartao.novo}
+                        for cartao in cartoes],
+        })
+
+    def _responder_cartao(self, corpo):
+        """Resposta a um cartao: {cartao, nota}, nota de 0 a 5 como no
+        computador (Errei 1, Dificil 3, Bom 4, Facil 5). O agendamento e o de
+        services/revisao.py -- nada e calculado aqui."""
+        from services import revisao
+        dados = self._corpo_json(corpo)
+        id_cartao, nota = dados.get("cartao"), dados.get("nota")
+        if (not isinstance(id_cartao, int) or not isinstance(nota, int)
+                or isinstance(id_cartao, bool) or isinstance(nota, bool)
+                or not 0 <= nota <= 5):
+            raise ErroServidor(400, "Resposta inválida.")
+        if revisao.obter_cartao(id_cartao) is None:
+            raise ErroServidor(404, "Este cartão não existe mais.")
+        cartao = revisao.registrar_resposta(id_cartao, nota)
+        pendentes = int(revisao.contar_pendentes())
+        if self.ao_mudar_revisao is not None:
+            try:
+                self.ao_mudar_revisao(pendentes)
+            except Exception:
+                pass
+        return _json({"ok": True, "cartao": id_cartao, "proxima": cartao.proxima_revisao,
+                      "intervalo": cartao.intervalo_dias, "pendentes": pendentes})

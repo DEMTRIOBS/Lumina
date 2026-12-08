@@ -372,6 +372,41 @@ def _pasta_gravavel(pasta) -> bool:
         return False
 
 
+def ambiente_para_reabrir(ambiente=None) -> dict:
+    """Ambiente para o .cmd que reabre o Lumina, sem os rastros desta execucao.
+
+    O executavel de arquivo unico (PyInstaller) se descompacta numa pasta
+    temporaria e avisa os processos-filhos, por variaveis de ambiente, para
+    usarem ESSA pasta. O .cmd herdava as variaveis e as repassava ao Lumina
+    novo -- que ia procurar o python313.dll na pasta da versao antiga, ja
+    apagada: "Failed to load Python DLL". Sem elas (e com o pedido explicito
+    de recomecar), o Lumina novo se descompacta por conta propria.
+    """
+    origem = os.environ if ambiente is None else ambiente
+    limpo = {nome: valor for nome, valor in origem.items()
+             if not nome.upper().startswith(("_PYI_", "_MEIPASS"))}
+    limpo["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    pasta = getattr(sys, "_MEIPASS", None)
+    if pasta:
+        # A pasta temporaria tambem entra no PATH e nas variaveis do Tcl/Tk.
+        alvo = os.path.normcase(os.path.abspath(pasta))
+
+        def daqui(caminho):
+            try:
+                return os.path.normcase(os.path.abspath(caminho)).startswith(alvo)
+            except (OSError, ValueError):
+                return False
+
+        for nome in ("TCL_LIBRARY", "TK_LIBRARY", "TCLLIBPATH"):
+            if limpo.get(nome) and daqui(limpo[nome]):
+                del limpo[nome]
+        chave = next((nome for nome in limpo if nome.upper() == "PATH"), None)
+        if chave:
+            limpo[chave] = os.pathsep.join(
+                parte for parte in limpo[chave].split(os.pathsep) if parte and not daqui(parte))
+    return limpo
+
+
 def aplicar(baixado, modo, exe_atual=None, pid=None) -> str:
     """Grava e dispara o .cmd de troca. Depois disso o app PRECISA fechar.
 
@@ -400,6 +435,7 @@ def aplicar(baixado, modo, exe_atual=None, pid=None) -> str:
     grupo = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen(["cmd.exe", "/c", script], cwd=os.path.dirname(script),
                      creationflags=sem_janela | grupo, close_fds=True,
+                     env=ambiente_para_reabrir(),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
     return script

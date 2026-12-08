@@ -1726,6 +1726,9 @@ class Modais:
         C.botao(faixa, "Depois", fechar, largura=70, altura=28,
                 variante="fantasma").pack(side="left", padx=(ESP["xs"], ESP["sm"]),
                                           pady=ESP["xs"])
-        faixa.place(relx=0.5, y=ESP["md"], anchor="n")
+        # O aviso do celular (ui/celular.py) pode estar no mesmo lugar.
+        from ui import celular
+        abaixo = 44 if C._existe(celular._estado.get("faixa")) else 0
+        faixa.place(relx=0.5, y=ESP["md"] + abaixo, anchor="n")
         faixa.lift()
         return faixa

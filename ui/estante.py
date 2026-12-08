@@ -255,8 +255,12 @@ class TelaEstante(ctk.CTkFrame):
                                        valor=self.cfg.obter("ordenacao_estante", "Recentes"))
         self.seletor_ordem.grid(row=0, column=0, padx=(0, ESP["sm"]))
 
-        C.botao_icone(acoes, "celular", self._abrir_ler_no_celular,
-                      "Ler no celular (pelo Wi-Fi de casa)").grid(row=0, column=1, padx=2)
+        # Fica aceso enquanto a biblioteca esta alcancavel pela internet
+        # (refletir_celular): ninguem esquece a porta aberta sem ver.
+        self.btn_celular = C.botao_icone(
+            acoes, "celular", self._abrir_ler_no_celular,
+            "Ler no celular (em casa ou pela internet). Aceso: acesso pela internet ligado.")
+        self.btn_celular.grid(row=0, column=1, padx=2)
         C.botao_icone(acoes, "config", self._abrir_configuracoes,
                       "Configurações, tema e atalhos (F1)").grid(row=0, column=2, padx=2)
         self.btn_adicionar = C.botao(acoes, "Adicionar livro", self.adicionar_livros,
@@ -1968,6 +1972,11 @@ class TelaEstante(ctk.CTkFrame):
             pass
         self.rodape.configure(text=self._sobreposicao)
         self._sobreposicao = None
+
+    def refletir_celular(self, internet):
+        """Chamado por ui/celular.py quando o acesso pela internet liga ou
+        desliga: o icone de celular fica aceso enquanto estiver ligado."""
+        C.marcar_ativo(self.btn_celular, bool(internet))
 
     def _abrir_ler_no_celular(self):
         # Import tardio: o servidor e o leitor web so entram na memoria de

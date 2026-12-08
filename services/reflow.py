@@ -1129,6 +1129,8 @@ _RE_ROTULO_DE_SECAO = re.compile(
     r"^(?:cap[ií]tulo|chapter|parte|part|livro|se[cç][aã]o|section|aula|li[cç][aã]o)\s+#\.?$",
     re.IGNORECASE)
 
+# Rotulo de eixo de grafico ou celula de tabela: so um numero.
+_RE_ROTULO_DE_EIXO = re.compile(r"^[-–+]?\d[\d.,]*\s?%?$")
 _RE_PROMPT_OU_DADO = re.compile(r"(?:In|Out)\s*\[\s*\d*\s*\]|>>>|^\s*[-\d.]+(?:\s+[-\d.NaN]+){1,}\s*$")
 
 
@@ -1155,18 +1157,76 @@ def _linha_ocr_de_codigo(linha) -> bool:
             or (numeros >= 2 and numeros >= len(palavras) * 0.3))
 
 
-def _absorver_fragmentos(trechos):
+def _corpo_pela_prosa(blocos, corpo):
+    """Reescala os tamanhos da pagina reconhecida pelo corpo da PROSA dela.
+
+    O OCR mede o corpo da pagina pela mediana de todas as linhas. Em pagina
+    com mais codigo (ou rotulos de grafico) que texto, a mediana e a letra
+    miuda: o texto corrido saia "maior que o corpo" e paragrafos comuns
+    viravam titulo, enquanto o titulo de verdade ficava com uma proporcao
+    diferente a cada pagina. A referencia passa a ser a linha longa e cheia
+    de letras -- que so a prosa tem.
+    """
+    if not corpo:
+        return
+    prosa = []
+    for bloco in blocos:
+        for linha in bloco.get("lines", []):
+            texto = _texto_da_linha(linha).strip()
+            if len(texto) >= 45 and sum(c.isalpha() for c in texto) >= len(texto) * 0.7:
+                prosa.append(_tamanho_tipico(linha))
+    if len(prosa) < 3:
+        return
+    referencia = statistics.median(prosa)
+    if not referencia or abs(referencia - corpo) < 0.05:
+        return
+    for bloco in blocos:
+        for linha in bloco.get("lines", []):
+            for span in linha.get("spans", []):
+                razao = span.get("size", corpo) / referencia
+                # Mesma faixa de oscilacao que o OCR ja tolera.
+                if 0.86 <= razao <= 1.18:
+                    razao = 1.0
+                span["size"] = round(corpo * razao, 2)
+
+
+def _absorver_fragmentos(trechos, protegido=None):
     """Fragmento curto sem cara de frase, colado a codigo, vai junto pro recorte.
 
     "dtype: float64", "c NaN", "df" sobravam como paragrafos de uma palavra
-    entre dois recortes -- sao o fim da saida do console.
+    entre dois recortes -- sao o fim da saida do console. `protegido(texto)`
+    diz que a linha e titulo de secao ("3.4 Conclusao" logo depois de uma
+    listagem): essa nunca vai para o recorte.
     """
     def curto(bloco):
         textos = [_texto_da_linha(l).strip() for l in bloco.get("lines", [])]
         total = " ".join(textos)
+        if protegido is not None and textos and protegido(textos[0]):
+            return False
         return (len(textos) <= 2 and len(total) <= 40
                 and not total.rstrip().endswith((".", "!", "?", ":")))
+
+    def so_numeros(bloco):
+        textos = [_texto_da_linha(l).strip() for l in bloco.get("lines", [])]
+        return (0 < len(textos) <= 3
+                and all(len(t) <= 12 and _RE_ROTULO_DE_EIXO.match(t) for t in textos))
+
     marcas = [eh for eh, _b in trechos]
+    # Tres ou mais numeros soltos em seguida ("1.0" | "0.8" | "0.6"...) sao
+    # os rotulos dos eixos de um grafico ou as celulas de uma tabela: saiam
+    # como uma fila de paragrafos de um numero so, e o grafico nem aparecia.
+    # Juntos num recorte, a area que eles cercam volta como foi impressa.
+    # (Numero de pagina e um so, e continua no texto para ser descartado.)
+    inicio = None
+    for i in range(len(trechos) + 1):
+        numerico = i < len(trechos) and not marcas[i] and so_numeros(trechos[i][1])
+        if numerico and inicio is None:
+            inicio = i
+        elif not numerico and inicio is not None:
+            if i - inicio >= 3:
+                for j in range(inicio, i):
+                    marcas[j] = True
+            inicio = None
     for i, (eh, bloco) in enumerate(trechos):
         if eh or not curto(bloco):
             continue
@@ -1177,17 +1237,20 @@ def _absorver_fragmentos(trechos):
     return [(m, b) for m, (_eh, b) in zip(marcas, trechos)]
 
 
-def _trechos_do_bloco_ocr(bloco):
+def _trechos_do_bloco_ocr(bloco, protegido=None):
     """[(eh_codigo, bloco)] partindo o bloco do OCR onde prosa e codigo trocam.
 
     Linha de prosa ISOLADA entre codigo (comentario curto, "pelas colunas:")
     fica com o texto; uma de codigo isolada entre prosa ("'dwarf')") vai para
     o recorte -- o recorte mostra a linha como impressa, sem perder nada.
+    `protegido(texto)`: titulo de secao conhecido nunca e codigo.
     """
     linhas = [l for l in bloco.get("lines", []) if _texto_da_linha(l).strip()]
     if not linhas:
         return []
-    marcas = [_linha_ocr_de_codigo(_texto_da_linha(l)) for l in linhas]
+    marcas = [_linha_ocr_de_codigo(_texto_da_linha(l))
+              and not (protegido is not None and protegido(_texto_da_linha(l)))
+              for l in linhas]
     trechos = []
     for linha, marca in zip(linhas, marcas):
         if trechos and trechos[-1][0] == marca:
@@ -1329,6 +1392,83 @@ _RE_INICIO_SECAO = re.compile(r"^\s*\d{1,2}(?:\.\d{1,2})+\.?\s+[^\W\d_]")
 # Nota de rodape: numero de chamada e texto ("1 Disponivel em: ...").
 _RE_NOTA_RODAPE = re.compile(r"^\s*(?:\d{1,2}|\*{1,3})\s+\S")
 _RE_CAPITULO = re.compile(r"^(?:cap[ií]tulo|chapter)\s+\d{1,3}$", re.IGNORECASE)
+
+# ------------------------------------------ sumario, bibliografia e verso
+# Rotulo que abre o sumario impresso (ou o indice do fim do livro).
+_RE_ROTULO_SUMARIO = re.compile(
+    r"^\s*(?:sum[aá]rio|[ií]ndice(?:\s+(?:geral|remissivo|onom[aá]stico|anal[ií]tico))?|"
+    r"conte[uú]do|contents|table\s+of\s+contents)\s*$", re.IGNORECASE)
+# Linha do sumario que e so o pontilhado e/ou o numero da pagina.
+_RE_SO_PONTILHADO = re.compile(r"^[\s.…·_]*\d{0,4}[\s.…·_]*$")
+# Comeco de uma entrada nova: "3.2 Funcoes", "Capitulo 4", "Parte II".
+_RE_ENTRADA_NOVA = re.compile(
+    r"^\s*(?:\d{1,2}(?:\.\d{1,3})*\.?\s|(?:cap[ií]tulo|chapter|parte|part|ap[eê]ndice)\b)",
+    re.IGNORECASE)
+# Autor de uma referencia bibliografica no padrao ABNT, no comeco da linha:
+# "SILVA, Mauricio.", "ACADEMY OF MOTION PICTURE ARTS AND SCIENCES. The...",
+# "______. Outro livro" (autor repetido).
+_RE_AUTOR_BIBLIOGRAFIA = re.compile(
+    r"^\s*(?:_{3,}\s*\.|[A-ZÀ-Ý][A-ZÀ-Ý0-9'&\-]+(?:\s+[A-ZÀ-Ý0-9'&\-]+){0,9}[,.;])(?:\s|$)")
+_RE_SECAO_COM_NOME = re.compile(r"^(\d{1,2}\.\d{1,2})\.?\s+(\S.*)$")
+# Legenda como o OCR a entrega: "Figura 9.3 Visualizacao...", "Tabela 5.4 —
+# Opcoes de indexacao". A Maiuscula depois do numero separa a legenda da
+# frase que cita a figura ("Figura 4.3 mostra...").
+_RE_LEGENDA_DO_OCR = re.compile(
+    r"^(?:Figura|Tabela|Quadro|Gráfico|Listagem)\s+\d{1,2}[.,]\d{1,3}\s*[—–\-:]?\s*[A-ZÀ-Ý]")
+
+
+def _entrada_sem_pagina(texto) -> str:
+    """Entrada de sumario sem o pontilhado e sem o numero da pagina."""
+    entrada = re.sub(r"\s+\d{1,4}$", "", (texto or "").strip())
+    return _RE_PONTILHADO_FINAL.sub("", entrada).strip()
+
+
+def _forma_de_sumario(textos) -> bool:
+    """As linhas da pagina tem cara de sumario (ou indice)?
+
+    Sumario e uma pilha de entradas curtas: quase toda linha comeca com
+    Maiuscula ou numero e quase nenhuma termina frase. Na prosa e o
+    contrario -- a linha seguinte continua a anterior, em minuscula. So a
+    forma nao basta (poema e lista tambem sao assim): quem chama ainda exige
+    o rotulo "Sumario", o pontilhado ou a pagina anterior ja ser sumario.
+    """
+    uteis = []
+    for texto in textos:
+        linha = (texto or "").strip()
+        if len(linha) < 2 or _RE_SO_NUMERO.match(linha) or _RE_SO_PONTILHADO.match(linha):
+            continue
+        entrada = _entrada_sem_pagina(linha)
+        if entrada:
+            uteis.append(entrada)
+    if len(uteis) < 6:
+        return False
+    abrem = sum(1 for u in uteis
+                if u.lstrip("\"'“‘«([")[:1].isupper() or u[:1].isdigit())
+    fecham = sum(1 for u in uteis if u.endswith((".", ",", ";")))
+    longas = sum(1 for u in uteis if len(u) > 110)
+    return (abrem >= len(uteis) * 0.75 and fecham <= len(uteis) * 0.12
+            and longas <= len(uteis) * 0.1)
+
+
+def _chave_de_titulo(texto) -> str:
+    """Forma de comparacao de um titulo: sem acento, minusculo, so letras
+    e digitos (o OCR troca acento e pontuacao de uma leitura para outra)."""
+    import unicodedata
+    sem_acento = unicodedata.normalize("NFKD", texto or "")
+    sem_acento = "".join(c for c in sem_acento if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", sem_acento.lower()).strip()
+
+
+def _titulos_parecidos(a, b, minimo=0.86) -> bool:
+    """Duas leituras do MESMO titulo ("Quais tipos de dados?" no texto,
+    "Ouais tipos de dados?" no sumario): iguais a menos de poucas letras."""
+    if a == b:
+        return True
+    if not a or not b or abs(len(a) - len(b)) > max(2, len(a) * 0.15):
+        return False
+    import difflib
+    comparador = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    return comparador.quick_ratio() >= minimo and comparador.ratio() >= minimo
 
 
 def _eh_mono(span) -> bool:
@@ -1576,6 +1716,10 @@ class MotorReflow:
         self.chars_por_pagina = 0.0
         self._votos_lingua = Counter()
         self._cache = {}
+        # Da pagina em montagem: se e pagina de sumario (cada linha e uma
+        # entrada) e onde ficam as margens da coluna de texto.
+        self._sumario_nesta = False
+        self._coluna_pagina = None
         # A analise so depende do arquivo e do motor: feita uma vez, fica
         # guardada e a proxima abertura do livro e imediata.
         if not self._restaurar_analise():
@@ -2097,9 +2241,25 @@ class MotorReflow:
                         # bloco. Cada trecho continuo de codigo vira recorte;
                         # cada trecho de prosa vira um bloco de texto.
                         trechos = []
-                        for bloco in ocr.blocos_da_pagina(pagina, self.tamanho_corpo):
-                            trechos.extend(_trechos_do_bloco_ocr(bloco))
-                        for eh_codigo, bloco in _absorver_fragmentos(trechos):
+                        blocos_ocr = ocr.blocos_da_pagina(pagina, self.tamanho_corpo)
+                        protegido = None
+                        self._sumario_nesta = False
+                        if self.escaneado_com_texto:
+                            _corpo_pela_prosa(blocos_ocr, self.tamanho_corpo)
+                            self._medir_coluna(blocos_ocr)
+                            self._sumario_nesta = self._pagina_de_sumario(
+                                numero, [_texto_da_linha(l) for b in blocos_ocr
+                                         for l in b.get("lines", [])])
+                            if not self._sumario_nesta:
+                                protegido = self._titulo_conhecido
+                        for bloco in blocos_ocr:
+                            if self._sumario_nesta:
+                                # No sumario nada e codigo: "Apple (OS X,
+                                # MacOS)" e "Python 2 e Python 3" sao entradas.
+                                trechos.append((False, bloco))
+                            else:
+                                trechos.extend(_trechos_do_bloco_ocr(bloco, protegido))
+                        for eh_codigo, bloco in _absorver_fragmentos(trechos, protegido):
                             if eh_codigo:
                                 caixa = bloco["bbox"]
                                 grupo = caixa if grupo is None else _uniao(grupo, caixa)
@@ -2119,9 +2279,13 @@ class MotorReflow:
                         unidos = []
                         for item in reconhecidos:
                             anterior = unidos[-1] if unidos else None
-                            if (anterior is not None and anterior.tipo == "paragrafo"
+                            if (self.escaneado_com_texto and not self._sumario_nesta
+                                    and self._emendar_titulo(anterior, item)):
+                                continue
+                            if (anterior is not None
+                                    and anterior.tipo in ("paragrafo", "legenda")
                                     and item.tipo == "paragrafo" and anterior.texto
-                                    and item.texto
+                                    and item.texto and not self._sumario_nesta
                                     and _frase_interrompida(anterior.texto, item.texto)):
                                 anterior.texto = anterior.texto.rstrip() + " " + item.texto.lstrip()
                                 anterior.hifen_final = item.hifen_final
@@ -2165,6 +2329,10 @@ class MotorReflow:
             if imagem:
                 resultado.blocos.append(imagem)
             return resultado
+
+        self._medir_coluna(blocos_texto)
+        self._sumario_nesta = self._pagina_de_sumario(
+            numero, [_texto_da_linha(l) for b in blocos_texto for l in b.get("lines", [])])
 
         # As figuras entram na fila JUNTO com o texto e sao ordenadas pela
         # mesma geometria -- e o que faz a ilustracao cair onde o autor a
@@ -2347,7 +2515,12 @@ class MotorReflow:
         """A pagina em montagem e do proprio sumario impresso? Ali "3.5" +
         titulo e uma linha do sumario, nao a abertura de uma secao."""
         self._titulos_do_sumario()
-        return getattr(self, "_pagina_em_estrutura", None) in self._paginas_de_sumario
+        atual = getattr(self, "_pagina_em_estrutura", None)
+        if atual in self._paginas_de_sumario:
+            return True
+        # Sumario sem o numero da pagina em cada entrada (o conversor os
+        # perdeu): reconhecido pela forma da pagina.
+        return isinstance(atual, int) and self._pagina_de_sumario(atual)
 
     def _titulo_pelo_sumario(self, numero_secao, comeco):
         """Titulo da secao segundo o sumario impresso, se o paragrafo
@@ -2383,6 +2556,326 @@ class MotorReflow:
                 primeiro.texto = comeco[len(nome):].lstrip()
                 return
 
+    def _costurar_sumario(self, blocos):
+        """Entrada do sumario partida pela virada de pagina: o numero da
+        secao ("2.1") ficou na ultima linha de uma pagina e o titulo abre a
+        seguinte. O numero sai do fim da primeira e volta para a frente do
+        titulo, na segunda."""
+        atual = getattr(self, "_pagina_em_estrutura", None)
+        if not isinstance(atual, int) or not blocos or not self._no_sumario_impresso():
+            return
+        ultimo = blocos[-1]
+        if (ultimo.tipo == "paragrafo" and _RE_NUM_SECAO.match((ultimo.texto or "").strip())
+                and self._pagina_de_sumario(atual + 1)):
+            del blocos[-1]
+        primeiro = blocos[0] if blocos else None
+        if (primeiro is None or primeiro.tipo != "paragrafo" or not primeiro.texto
+                or not primeiro.texto[:1].isalpha() or not self._pagina_de_sumario(atual - 1)):
+            return
+        anteriores = self._linhas_de_texto(atual - 1)
+        if anteriores and _RE_NUM_SECAO.match(anteriores[-1]):
+            primeiro.texto = anteriores[-1].rstrip(".") + " " + primeiro.texto.strip()
+
+    # ------------------------------------------------- paginas de sumario
+    def _medir_coluna(self, blocos_texto):
+        """Guarda (margem esquerda, margem direita) do texto da pagina.
+
+        E a referencia para "linha curta": dentro de um bloco so de versos
+        ou de entradas de sumario, a linha mais larga do proprio bloco nao
+        diz onde a coluna acaba."""
+        caixas = [l["bbox"] for b in blocos_texto for l in b.get("lines", [])
+                  if l.get("bbox") and _texto_da_linha(l).strip()]
+        if caixas:
+            self._coluna_pagina = (min(c[0] for c in caixas), max(c[2] for c in caixas))
+        else:
+            self._coluna_pagina = None
+        # Quantas linhas comecam em cada margem esquerda (de 2 em 2 pontos):
+        # os niveis de recuo de um sumario.
+        self._margens_pagina = Counter(round(c[0] / 2) for c in caixas)
+        # Sumario em que quase toda entrada abre com o numero da secao.
+        textos = [_texto_da_linha(l).strip() for b in blocos_texto for l in b.get("lines", [])]
+        textos = [t for t in textos if t]
+        self._sumario_numerado = bool(textos) and sum(
+            1 for t in textos if _RE_INICIO_SECAO.match(t)) >= len(textos) * 0.6
+
+    def _linhas_de_texto(self, numero) -> list:
+        """Linhas de texto da pagina `numero`, como o extrator as entrega
+        (ou o OCR, na pagina sem texto de um livro escaneado)."""
+        try:
+            pagina = self.doc.load_page(numero)
+            linhas = [l.strip() for l in pagina.get_text().splitlines() if l.strip()]
+        except Exception:
+            return []
+        if (self.escaneado_com_texto and self.ocr_ativo
+                and sum(map(len, linhas)) < _MIN_CHARS_PAGINA):
+            try:
+                from services import ocr
+                if ocr.disponivel():
+                    linhas = [_texto_da_linha(l).strip()
+                              for b in ocr.blocos_da_pagina(pagina, self.tamanho_corpo)
+                              for l in b.get("lines", [])]
+            except Exception:
+                return []
+        return linhas
+
+    def _pagina_de_sumario(self, numero, textos=None) -> bool:
+        """A pagina `numero` e do sumario impresso (ou de um indice)?
+
+        Precisa ter a FORMA de sumario (ver `_forma_de_sumario`) e mais uma
+        prova: o rotulo "Sumario" no alto, o pontilhado que liga titulo e
+        pagina, ou vir logo depois de outra pagina de sumario. Sem a segunda
+        prova, um poema ou uma lista de nomes passariam por sumario.
+        """
+        memoria = self.__dict__.setdefault("_memo_sumario", {})
+        pendentes, resultado = [], False
+        atual = numero
+        # Volta pagina a pagina enquanto a forma for de sumario, ate achar
+        # uma que prove (ou negue). O limite evita percorrer um livro de
+        # poesia inteiro atras de um rotulo que nao existe.
+        while atual >= 0 and len(pendentes) < 40:
+            if atual in memoria:
+                resultado = memoria[atual]
+                break
+            linhas = textos if (atual == numero and textos is not None) \
+                else self._linhas_de_texto(atual)
+            if not _forma_de_sumario(linhas):
+                memoria[atual] = False
+                resultado = False
+                break
+            cheias = [t for t in linhas if (t or "").strip()]
+            if (any(_RE_ROTULO_SUMARIO.match(t) for t in cheias[:5])
+                    or sum(1 for t in cheias if _RE_PONTILHADO.search(t)) >= 3):
+                memoria[atual] = True
+                resultado = True
+                break
+            pendentes.append(atual)
+            atual -= 1
+        for pendente in pendentes:
+            memoria[pendente] = resultado
+        return memoria.get(numero, False)
+
+    def _continua_entrada(self, anterior, linha, coluna=None, margens=None) -> bool:
+        """Numa pagina de sumario, `linha` continua a entrada de `anterior`?
+
+        Cada linha e uma entrada, menos quando o titulo nao coube: a linha de
+        cima vai ate a margem direita sem numero de pagina e a de baixo vem
+        em minuscula ou num recuo so dela ("...integrado (IDEs) e editores
+        de" | "texto"). Recuo que outras linhas da pagina tambem usam e o
+        nivel das subsecoes, nao continuacao. O pontilhado ou o numero da
+        pagina sozinhos na linha de baixo tambem sao da entrada de cima.
+        """
+        texto_a = anterior["texto"].strip()
+        texto_b = linha["texto"].strip()
+        # Rotulo ("Sumario"), entrada ja fechada pelo numero da pagina, ou o
+        # proprio numero da pagina: o que vem depois e outra coisa.
+        if (_RE_ROTULO_SUMARIO.match(texto_a) or _RE_FIM_PAGINA_SUMARIO.search(texto_a)
+                or (_RE_SO_PONTILHADO.match(texto_a) and any(c.isdigit() for c in texto_a))):
+            return False
+        if _RE_SO_PONTILHADO.match(texto_b):
+            return not _RE_NUM_SECAO.match(texto_a)
+        if _RE_ENTRADA_NOVA.match(texto_b):
+            return False
+        coluna = coluna or self._coluna_pagina
+        if not coluna:
+            return False
+        largura = max(1.0, coluna[1] - coluna[0])
+        if anterior["x1"] < coluna[1] - largura * 0.12:
+            return False
+        if texto_b[:1].islower():
+            return True
+        # A linha de cima encheu a largura sem pontilhado e a de baixo traz o
+        # pontilhado ou a pagina ("...use o console do" | "Chrome . . . 13").
+        if (not _RE_PONTILHADO.search(texto_a)
+                and (_RE_PONTILHADO.search(texto_b) or _RE_FIM_PAGINA_SUMARIO.search(texto_b))):
+            return True
+        # Sumario todo numerado: depois de "2.6.1 Uso de rotinas de
+        # tratamento de eventos", a linha sem numero ("HTML") e o resto dela.
+        if (getattr(self, "_sumario_numerado", False) and margens is None
+                and _RE_ENTRADA_NOVA.match(texto_a) and linha["x0"] >= anterior["x0"] - 1):
+            return True
+        if margens is None:
+            margens = getattr(self, "_margens_pagina", None) or {}
+        nivel = round(linha["x0"] / 2)
+        usado = sum(margens.get(n, 0) for n in (nivel - 1, nivel, nivel + 1))
+        return linha["x0"] >= anterior["x0"] + 3 and usado <= 2
+
+    # ------------------------------------------- titulos do livro escaneado
+    def _sumario_do_escaneado(self):
+        """({"3.4": chave do titulo}, {chave: titulo}) do sumario impresso de
+        um livro escaneado, lido pelo OCR.
+
+        O OCR nao entrega negrito nem familia de fonte, e o tamanho que ele
+        estima oscila: o titulo de secao saia como paragrafo comum, colado
+        na frase seguinte ("3.4 Conclusao De posse agora..."). O sumario
+        impresso diz, sem depender de tipografia, quais linhas do livro sao
+        titulos -- os numerados e os sem numero (subsecoes).
+        """
+        pronto = getattr(self, "_sumario_escaneado", None)
+        if pronto is not None:
+            return pronto
+        numeradas, nomes = {}, {}
+        self._sumario_escaneado = (numeradas, nomes)
+        if not (self.escaneado_com_texto and self.ocr_ativo):
+            return self._sumario_escaneado
+        total = len(self.doc)
+        primeira = next((n for n in range(min(total, 10)) if self._pagina_de_sumario(n)), None)
+        if primeira is None:
+            return self._sumario_escaneado
+        try:
+            from services import ocr
+            numero = primeira
+            while numero < min(total, primeira + 30) and self._pagina_de_sumario(numero):
+                pagina = self.doc.load_page(numero)
+                altura = pagina.rect.height or 1
+                linhas = [{"texto": _texto_da_linha(l), "x0": l["bbox"][0], "x1": l["bbox"][2]}
+                          for b in ocr.blocos_da_pagina(pagina, self.tamanho_corpo)
+                          for l in b.get("lines", [])
+                          if _texto_da_linha(l).strip()
+                          and altura * 0.10 <= l["bbox"][3] and l["bbox"][1] <= altura * 0.92]
+                coluna = ((min(l["x0"] for l in linhas),
+                           max(l["x1"] for l in linhas)) if linhas else None)
+                margens = Counter(round(l["x0"] / 2) for l in linhas)
+                entradas = []
+                for indice, linha in enumerate(linhas):
+                    if (indice and entradas and self._continua_entrada(
+                            linhas[indice - 1], linha, coluna, margens)):
+                        entradas[-1] += " " + linha["texto"].strip()
+                    else:
+                        entradas.append(linha["texto"].strip())
+                for entrada in entradas:
+                    entrada = _entrada_sem_pagina(_limpar(entrada))
+                    if (not entrada or _RE_ROTULO_SUMARIO.match(entrada)
+                            or re.match(r"(?i)(?:cap[ií]tulo|parte|ap[eê]ndice)\s", entrada)):
+                        continue
+                    achado = _RE_SECAO_COM_NOME.match(entrada)
+                    chave = _chave_de_titulo(achado.group(2) if achado else entrada)
+                    if len(chave) < 4 or not any(c.isalpha() for c in chave):
+                        continue
+                    if achado:
+                        numeradas.setdefault(achado.group(1), chave)
+                    else:
+                        nomes.setdefault(chave, entrada)
+                numero += 1
+        except Exception as erro:
+            print(f"[Reflow] Sumario do livro escaneado falhou: {erro}")
+        return self._sumario_escaneado
+
+    def _nome_no_sumario(self, chave) -> bool:
+        """`chave` e o nome de uma subsecao (sem numero) do sumario?"""
+        nomes = self._sumario_do_escaneado()[1]
+        if chave in nomes:
+            return True
+        # Nome curto so vale igual: com uma letra de folga, "Lista" e "Vista"
+        # seriam o mesmo titulo.
+        return len(chave) >= 10 and any(_titulos_parecidos(chave, nome) for nome in nomes)
+
+    def _titulo_conhecido(self, texto) -> bool:
+        """A linha reconhecida e um titulo de secao, pelo sumario do livro
+        ou pela forma ("3.4 Conclusao")? Usado para ela nao ir parar dentro
+        do recorte de uma listagem vizinha."""
+        texto = _limpar(texto or "")
+        if not (4 <= len(texto) <= 110) or texto.endswith((".", ",", ";")):
+            return False
+        numeradas, _nomes = self._sumario_do_escaneado()
+        achado = _RE_TITULO_NUMERADO.match(texto)
+        if achado:
+            chave = _chave_de_titulo(achado.group(2))
+            esperado = numeradas.get(achado.group(1))
+            if esperado:
+                return _titulos_parecidos(chave, esperado) or (
+                    len(chave) >= 12 and esperado.startswith(chave))
+            # Sem sumario: numero de secao + palavra de verdade ("8.4
+            # Conclusao"), nao a linha de uma tabela ("0.75 d").
+            return (not numeradas and int(achado.group(1).split(".")[0]) >= 1
+                    and bool(re.match(r"[A-ZÀ-Ý][a-zà-ÿ]{3,}", achado.group(2))))
+        return texto[:1].isupper() and self._nome_no_sumario(_chave_de_titulo(texto))
+
+    def _marcar_titulos_do_escaneado(self, linhas):
+        """Marca, nas linhas de um bloco reconhecido, as que sao titulo.
+
+        linha["titulo_ocr"] = nivel na primeira linha do titulo e
+        linha["titulo_cont"] = True na segunda (titulo que quebrou). Tres
+        provas, da mais firme para a mais fraca:
+          * numero + nome iguais aos do sumario impresso ("3.4 Conclusao");
+          * numero de secao em letra maior que a do texto;
+          * linha isolada cujo texto e o nome de uma subsecao do sumario.
+        """
+        numeradas, nomes = self._sumario_do_escaneado()
+        corpo = self.tamanho_corpo
+        coluna = self._coluna_pagina
+        indice = 0
+        while indice < len(linhas):
+            linha = linhas[indice]
+            texto = _limpar(linha["texto"])
+            anterior = linhas[indice - 1] if indice else None
+            seguinte = linhas[indice + 1] if indice + 1 < len(linhas) else None
+            texto_seguinte = _limpar(seguinte["texto"]) if seguinte else ""
+            nivel = extras = 0
+            achado = _RE_TITULO_NUMERADO.match(texto)
+            if _RE_NUM_SECAO.match(texto) and seguinte is not None:
+                # "3.4" sozinho na linha e o nome na de baixo.
+                esperado = numeradas.get(texto.rstrip("."))
+                if esperado and _titulos_parecidos(_chave_de_titulo(texto_seguinte), esperado):
+                    nivel, extras = 2, 1
+            elif achado and len(texto) <= 110 and not texto.endswith((".", ",", ";")):
+                chave = _chave_de_titulo(achado.group(2))
+                esperado = numeradas.get(achado.group(1))
+                maior = linha["tamanho"] >= corpo * 1.15
+                if esperado and _titulos_parecidos(chave, esperado):
+                    nivel = 2
+                elif (esperado and seguinte is not None and _titulos_parecidos(
+                        chave + " " + _chave_de_titulo(texto_seguinte), esperado)):
+                    nivel, extras = 2, 1
+                elif esperado and len(chave) >= 12 and esperado.startswith(chave):
+                    nivel = 2           # o resto do titulo ficou na outra pagina
+                elif maior:
+                    nivel = 2
+                    if (seguinte is not None and seguinte["tamanho"] >= corpo * 1.15
+                            and len(texto_seguinte) <= 70
+                            and not _RE_TITULO_NUMERADO.match(texto_seguinte)
+                            and _frase_interrompida(texto, texto_seguinte)):
+                        extras = 1
+            elif (nomes and 4 <= len(texto) <= 90 and texto[:1].isupper()
+                    and not texto.endswith((".", ",", ";", ":"))):
+                isolada = ((anterior is None or anterior.get("titulo_ocr")
+                            or anterior.get("titulo_cont")
+                            or anterior["texto"].rstrip().endswith((".", "!", "?", ":")))
+                           and not texto_seguinte[:1].islower())
+                curta = (coluna is None or linha["x1"] < coluna[1]
+                         - max(1.0, coluna[1] - coluna[0]) * 0.10)
+                if isolada and curta and self._nome_no_sumario(_chave_de_titulo(texto)):
+                    nivel = 3
+            if nivel:
+                linha["titulo_ocr"] = nivel
+                for extra in range(1, extras + 1):
+                    linhas[indice + extra]["titulo_cont"] = True
+            indice += 1 + extras
+
+    def _emendar_titulo(self, anterior, item) -> bool:
+        """Junta em `anterior` o bloco `item` quando os dois sao o MESMO
+        titulo que o OCR entregou em pedacos; devolve True se juntou.
+
+          * titulo de capitulo em duas linhas ("Estruturas de dados
+            embutidas," | "funcoes e arquivos");
+          * numero da secao num bloco e o nome no seguinte ("3.4" |
+            "Conclusao"), conferido no sumario impresso.
+        """
+        if anterior is None or not anterior.texto or not item.texto:
+            return False
+        if (anterior.tipo == "titulo" and item.tipo == "titulo"
+                and anterior.nivel == item.nivel and len(anterior.texto) + len(item.texto) <= 140
+                and _frase_interrompida(anterior.texto, item.texto)):
+            anterior.texto = anterior.texto.rstrip() + " " + item.texto.lstrip()
+            return True
+        if (anterior.tipo == "paragrafo" and item.tipo in ("paragrafo", "titulo")
+                and _RE_NUM_SECAO.match(anterior.texto.strip())):
+            esperado = self._sumario_do_escaneado()[0].get(anterior.texto.strip().rstrip("."))
+            if esperado and _titulos_parecidos(_chave_de_titulo(item.texto), esperado):
+                anterior.tipo, anterior.nivel = "titulo", 2
+                anterior.texto = anterior.texto.strip().rstrip(".") + " " + item.texto.strip()
+                return True
+        return False
+
     def _estrutura_por_conteudo(self, blocos):
         """Reconstroi titulos, codigo e palavras de um livro sem estrutura.
 
@@ -2406,6 +2899,7 @@ class MotorReflow:
 
         if self.corpo_negrito:
             self._tirar_titulo_da_pagina_anterior(blocos)
+            self._costurar_sumario(blocos)
 
         saida = []
         i = 0
@@ -3005,7 +3499,11 @@ class MotorReflow:
             if len(inteiro) <= 120:
                 if _normalizar_assinatura(inteiro) in self.recorrentes:
                     return []
-                if _RE_SO_NUMERO.match(inteiro):    # numero de pagina solto
+                # Numero de pagina solto. No sumario de um livro convertido,
+                # "1.1" no alto da pagina e o numero da primeira entrada.
+                if _RE_SO_NUMERO.match(inteiro) and not (
+                        self._sumario_nesta and self.corpo_negrito
+                        and _RE_NUM_SECAO.match(inteiro)):
                     return []
         elif len(linhas) == 1 and self._de_epub():
             # EPUB convertido de PDF traz o numero da pagina ORIGINAL no meio
@@ -3029,6 +3527,21 @@ class MotorReflow:
         x0_bloco = min(l["x0"] for l in linhas)
         x1_bloco = max(l["x1"] for l in linhas)
         largura_bloco = max(1.0, x1_bloco - x0_bloco)
+
+        # Poema, letra de cancao: a quebra de cada linha e do autor. Cada
+        # verso sai inteiro, numa linha so dele.
+        if self._bloco_em_verso(linhas):
+            versos = [self.limpar_quebradas(_limpar(l["texto"])) for l in linhas]
+            return [Bloco("citacao", verso) for verso in versos if verso]
+        # Pagina de sumario: cada linha e uma entrada (ver regra 10).
+        em_sumario = self._sumario_nesta
+        # Lista de referencias: tres ou mais linhas do bloco abrem com o
+        # autor em maiusculas ("SILVA, Mauricio.") -- ver regra 9.
+        bibliografia = (not em_sumario and sum(
+            1 for l in linhas if _RE_AUTOR_BIBLIOGRAFIA.match(l["texto"])) >= 3)
+        if (self.escaneado_com_texto and not self._sumario_nesta
+                and linhas[0]["fonte"] == "ocr"):
+            self._marcar_titulos_do_escaneado(linhas)
 
         grupos = []
         atual = [linhas[0]]
@@ -3170,6 +3683,28 @@ class MotorReflow:
                                             linha["x0"], max(linha["x1"], x1_bloco),
                                             anterior["italico"], linha["italico"])):
                     quebra = True
+            # 9. Referencias bibliograficas sem recuo nem respiro entre uma e
+            #    outra: a entrada nova comeca no autor em maiusculas, depois
+            #    de a anterior ter fechado ("...Acesso em: 14 out. 2026." |
+            #    "AKITA, Fabio. ..."). Quando a ultima linha da entrada enche
+            #    a largura, a regra 5 nao via o fim dela e duas referencias
+            #    saiam num paragrafo so.
+            if (bibliografia and _RE_AUTOR_BIBLIOGRAFIA.match(linha["texto"])
+                    and anterior["texto"].rstrip().endswith((".", ">", "]"))):
+                quebra = True
+            # 10. Pagina de sumario: cada linha e uma entrada, salvo o titulo
+            #     que nao coube na linha. Vale mais que as regras acima: sem
+            #     ponto final nem recuo, as entradas saiam emendadas ("1.1
+            #     Logica de programacao 1.1.1 Compreender o que e pedido...").
+            if em_sumario:
+                quebra = not self._continua_entrada(anterior, linha)
+            # 11. Titulo de secao do livro escaneado (ver
+            #     `_marcar_titulos_do_escaneado`): fica num grupo so dele.
+            if linha.get("titulo_cont"):
+                quebra = False
+            elif (linha.get("titulo_ocr") or anterior.get("titulo_ocr")
+                    or anterior.get("titulo_cont")):
+                quebra = True
 
             if quebra:
                 grupos.append(atual)
@@ -3187,9 +3722,65 @@ class MotorReflow:
                     and _RE_LINHA_SO_NUMERO.match(grupo[0]["texto"])):
                 continue
             item = self._montar_bloco(grupo, x0_bloco, largura_bloco)
+            if item and grupo[0].get("titulo_ocr") and item.texto:
+                item = Bloco("titulo", item.texto, nivel=grupo[0]["titulo_ocr"])
+            # Entrada de sumario em duas linhas, com a segunda recuada, tem
+            # a geometria de uma citacao -- e nao e.
+            if item and em_sumario and item.tipo == "citacao":
+                item.tipo = "paragrafo"
             if item:
                 saida.append(item)
         return saida
+
+    def _bloco_em_verso(self, linhas) -> bool:
+        """O bloco inteiro e de versos (poema, cancao, epigrafe em versos)?
+
+        Conservador de proposito -- prosa nunca pode sair picada:
+          * tres linhas ou mais, todas em italico, na mesma margem esquerda
+            e no mesmo corpo;
+          * nenhuma chega perto da margem direita da pagina (na prosa, so a
+            ultima linha do paragrafo fica curta);
+          * quase todas abrem com Maiuscula (a linha seguinte de uma frase
+            quebrada pela largura abre em minuscula).
+        Fica de fora o que tem regra propria: codigo, lista, fala de
+        dialogo, legenda, sumario e os livros lidos por OCR.
+        """
+        if (len(linhas) < 3 or self.camada_ocr or self.escaneado_com_texto
+                or self.corpo_negrito or self._sumario_nesta or not self._coluna_pagina):
+            return False
+        esquerda, direita = self._coluna_pagina
+        largura = direita - esquerda
+        corpo = self.tamanho_corpo
+        if largura < corpo * 12:
+            return False
+        folga = max(largura * 0.12, corpo * 2.0)
+        primeira = linhas[0]
+        abrem = 0
+        for linha in linhas:
+            texto = linha["texto"].strip()
+            if (linha["italico"] < 0.8 or linha["mono"] > 0.3 or linha["negrito"] > 0.6
+                    or abs(linha["x0"] - primeira["x0"]) > 2.5
+                    or linha["x1"] > direita - folga
+                    or abs(linha["tamanho"] - primeira["tamanho"]) > 0.6
+                    or linha["tamanho"] > corpo * 1.2
+                    or not (3 <= len(texto) <= 100)
+                    or sum(c.isalpha() for c in texto) < len(texto) * 0.6
+                    or self._marcador(texto) or _RE_TRAVESSAO.match(texto)
+                    or _RE_LEGENDA.match(texto) or _RE_PONTILHADO.search(texto)):
+                return False
+            if texto.lstrip("\"'“‘«(")[:1].isupper():
+                abrem += 1
+        # Estrofes podem ter uma linha em branco entre elas, nao mais.
+        alturas = [l["y1"] - l["y0"] for l in linhas if l["y1"] > l["y0"]]
+        altura = statistics.median(alturas) if alturas else corpo
+        if any(b["y0"] - a["y1"] > altura * 2.2 or b["y0"] < a["y0"]
+               for a, b in zip(linhas, linhas[1:])):
+            return False
+        if sum(len(l["texto"].split()) for l in linhas) < len(linhas) * 2:
+            return False
+        if len(linhas) == 3:
+            return abrem == 3
+        return abrem >= len(linhas) * 0.6
 
     def _de_epub(self) -> bool:
         if getattr(self, "_veio_de_epub", None) is None:
@@ -3336,7 +3927,15 @@ class MotorReflow:
         if (tamanho <= corpo * 0.85 and not self.corpo_negrito
                 and not self.escaneado_com_texto and _RE_NOTA_ASTERISCO.match(texto)):
             return Bloco("nota", texto)
-        if self._marcador(texto):
+        marcador = self._marcador(texto)
+        # "1. O texto e a pagina" em letra bem maior que o corpo e titulo de
+        # capitulo numerado, nao o primeiro item de uma lista: item de lista
+        # tem o tamanho do texto. (No OCR o tamanho e estimado: fica de fora.)
+        titulo_numerado = bool(
+            marcador and marcador.group(1)[-1:] in ".)" and marcador.group(1)[:-1].isdigit()
+            and tamanho >= corpo * 1.22 and len(linhas) <= 2 and len(texto) <= 110
+            and not self.camada_ocr and not self.escaneado_com_texto)
+        if marcador and not titulo_numerado:
             return Bloco("lista", texto, mono=faixas_mono, hifen_final=hifen_final)
         # Fala de dialogo e sempre texto corrido: a capitular da abertura de
         # capitulo ("– Honestamente," em letra maior) nao faz dela um titulo.
@@ -3350,8 +3949,23 @@ class MotorReflow:
         # maior, linha unica e curta -- senao "ou axis=1 faz a soma" virava
         # titulo so porque a estimativa daquela linha saiu alta.
         if self.escaneado_com_texto:
-            if tamanho >= corpo * 1.5 and len(linhas) == 1 and len(texto) <= 70:
+            letras = {c for c in texto.lower() if c.isalpha()}
+            # O OCR "le" o desenho de uma figura como letras repetidas
+            # ("aaaaaa", "naauaa aaaaau"): nao e texto do livro. Interjeicao
+            # de verdade ("Aaah!", "Shhh.") tem Maiuscula ou pontuacao.
+            if (len(letras) <= 2 and texto == texto.lower()
+                    and all(c.isalpha() or c in " «»'\"" for c in texto)
+                    and re.search(r"([^\W\d_])\1\1", texto)):
+                return None
+            # ... e duas ou tres letras soltas em letra grande ("asa", "5as")
+            # nao fazem um titulo.
+            if (tamanho >= corpo * 1.5 and len(linhas) == 1 and len(texto) <= 70
+                    and (len(letras) >= 4 or (letras and texto.isupper()))):
                 return Bloco("titulo", texto, nivel=2)
+            # Legenda de figura ou tabela ("Figura 9.3 Visualizacao de dados
+            # apos uma unica plotagem."): o travessao costuma sumir no OCR.
+            if len(texto) <= 220 and _RE_LEGENDA_DO_OCR.match(texto):
+                return Bloco("legenda", texto)
             return Bloco("paragrafo", texto, mono=faixas_mono, hifen_final=hifen_final)
         if tamanho >= corpo * 1.55:
             return Bloco("titulo", texto, nivel=1)

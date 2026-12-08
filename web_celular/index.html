@@ -30,6 +30,11 @@
       <img src="/icone-192.png" alt="" width="34" height="34">
       <h1>Lumina</h1>
       <span id="contagem" class="contagem"></span>
+      <!-- Cartoes de revisao (os grifos que voltam na hora certa) vencidos hoje. -->
+      <button type="button" id="btn-revisao" class="pilula-revisao" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="14" height="12" rx="2"/><path d="M7 7V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg>
+        <span>Revisar</span><b id="revisao-conta"></b>
+      </button>
     </div>
     <label class="busca">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
@@ -59,9 +64,26 @@
     </div>
   </header>
   <main class="corpo-estante">
+    <!-- O computador nao responde e ha livros baixados: da para ler assim mesmo. -->
+    <div id="faixa-fora" class="faixa-fora" role="status" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v11H3zM8 20h8M12 16v4"/><path d="M3 3l18 18"/></svg>
+      <p><strong>O computador está fora de alcance</strong>
+        Aqui estão os livros baixados neste celular. O que você marcar, grifar ou anotar
+        é enviado ao computador quando ele voltar a responder.</p>
+      <div class="acoes">
+        <button type="button" id="fora-tentar">Tentar de novo</button>
+        <button type="button" id="fora-conectar">Conectar</button>
+      </div>
+    </div>
     <div id="continuar"></div>
     <div id="grade" class="grade" aria-live="polite"></div>
     <div id="estante-estado" class="estado" hidden></div>
+    <!-- Livros baixados para ler sem o computador (so por https). -->
+    <button type="button" id="resumo-baixados" class="resumo-baixados" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>
+      <span class="dados"><strong>Ler sem o computador</strong><span id="resumo-baixados-texto"></span></span>
+      <svg class="seta" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </button>
     <!-- Quem e este aparelho para o Lumina do computador (pareado pelo QR). -->
     <footer id="este-aparelho" class="este-aparelho" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 10-4.1-1.7-7-5.6-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
@@ -112,6 +134,9 @@
       </button>
       <button type="button" id="btn-ir" class="texto-botao"></button>
       <span id="restante" class="restante"></span>
+      <button type="button" id="btn-nota" class="icone" aria-label="Escrever uma nota nesta página" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></svg>
+      </button>
       <button type="button" id="btn-ouvir" class="icone" aria-label="Ouvir o livro" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><path d="M4 14h3v6H6a2 2 0 0 1-2-2zM20 14h-3v6h1a2 2 0 0 0 2-2z"/></svg>
       </button>
@@ -154,6 +179,38 @@
 
   <div id="indicador" class="indicador" aria-hidden="true"></div>
   <div class="fio"><i id="fio"></i></div>
+</section>
+
+<!-- =============================================================== REVISAO -->
+<section id="tela-revisao" class="tela tela-revisao" hidden>
+  <header class="topo-revisao">
+    <button type="button" id="rev-voltar" class="icone" aria-label="Voltar à biblioteca">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <h1>Revisão</h1>
+    <span id="rev-fila" class="contagem" role="status"></span>
+  </header>
+  <main class="corpo-revisao">
+    <div id="rev-estado" class="estado" hidden></div>
+    <article id="rev-cartao" class="cartao-revisao" hidden>
+      <p id="rev-origem" class="rev-origem"></p>
+      <div id="rev-frente" class="rev-frente"></div>
+      <div id="rev-verso-caixa" class="rev-verso-caixa" hidden>
+        <span id="rev-rotulo" class="rev-rotulo">Sua nota desta página</span>
+        <div id="rev-verso" class="rev-verso"></div>
+      </div>
+    </article>
+  </main>
+  <footer id="rev-acoes" class="acoes-revisao" hidden>
+    <button type="button" id="rev-mostrar" class="botao largo">Mostrar a resposta</button>
+    <div id="rev-notas" class="rev-notas" role="group" aria-label="Como foi lembrar?" hidden>
+      <button type="button" data-nota="1" class="n-errei">Errei</button>
+      <button type="button" data-nota="3" class="n-dificil">Difícil</button>
+      <button type="button" data-nota="4" class="n-bom">Bom</button>
+      <button type="button" data-nota="5" class="n-facil">Fácil</button>
+    </div>
+    <button type="button" id="rev-abrir" class="rev-abrir">Abrir no livro</button>
+  </footer>
 </section>
 
 <!-- =============================================================== PAINEIS -->
@@ -277,6 +334,45 @@
     <label class="rotulo" for="hifenizar">Dividir palavras no fim da linha</label>
     <input id="hifenizar" type="checkbox" class="chave" role="switch">
   </div>
+  <!-- So onde o navegador deixa (https): app.js mostra ou esconde. -->
+  <div class="grupo linha" id="grupo-tela-acesa" hidden>
+    <label class="rotulo" for="tela-acesa">Manter a tela acesa durante a leitura</label>
+    <input id="tela-acesa" type="checkbox" class="chave" role="switch">
+  </div>
+  <div class="grupo" id="grupo-baixar" hidden>
+    <span class="rotulo">Ler sem o computador</span>
+    <p id="baixar-texto" class="dica"></p>
+    <div id="baixar-barra" class="progresso" hidden><i></i></div>
+    <button type="button" id="btn-baixar" class="botao secundario largo">Baixar este livro</button>
+  </div>
+</aside>
+
+<aside id="painel-baixados" class="painel folha" hidden aria-label="Livros baixados neste celular">
+  <div class="alca" aria-hidden="true"></div>
+  <div class="grupo">
+    <span class="rotulo">Livros baixados neste celular</span>
+    <p id="baixados-resumo" class="dica"></p>
+    <div id="lista-baixados" class="lista-baixados"></div>
+    <button type="button" id="baixados-apagar" class="botao secundario largo" hidden>Remover todos do celular</button>
+  </div>
+</aside>
+
+<aside id="painel-escrever" class="painel inteiro" hidden aria-label="Nota da página">
+  <form id="form-nota" class="form-nota" novalidate>
+    <header class="cabeca-nota">
+      <button type="button" class="icone" data-fechar aria-label="Fechar a nota">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <h2 id="rotulo-nota">Nota da página</h2>
+      <button type="submit" id="nota-salvar" class="botao">Salvar</button>
+    </header>
+    <textarea id="campo-nota" class="campo-nota" maxlength="10000" aria-labelledby="rotulo-nota"
+              placeholder="O que você quer lembrar desta página?"></textarea>
+    <footer class="pe-nota">
+      <span class="dica">É a mesma nota do Lumina do computador: uma por página.</span>
+      <button type="button" id="nota-apagar" class="perigo" hidden>Apagar a nota</button>
+    </footer>
+  </form>
 </aside>
 
 <aside id="painel-nota" class="painel folha" hidden aria-label="Nota">

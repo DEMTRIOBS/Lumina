@@ -13,9 +13,13 @@ lista de aparelhos que podem entrar (services/aparelhos.py).
 Fechar a janela NAO desliga o servidor: a pessoa liga, fecha e vai ler no
 sofa. Ele so para pelo interruptor ou quando o Lumina fecha.
 
-O acesso pela internet NAO volta sozinho na abertura seguinte: o endereco
-publico muda a cada vez, e deixar a biblioteca alcancavel de fora tem de ser
-uma decisao de quem esta na frente do computador.
+O acesso pela internet com endereco TEMPORARIO nao volta sozinho na abertura
+seguinte (o endereco muda a cada vez, e deixar a biblioteca alcancavel de
+fora tem de ser uma decisao de quem esta na frente do computador): a janela
+principal mostra um aviso com "Ligar agora". Ele desliga sozinho depois de
+horas sem uso. Com ENDERECO FIXO (tunel proprio da pessoa
+na Cloudflare) ele volta ligado, como o leitor do Wi-Fi: e para isso que o
+endereco fixo existe.
 """
 import json
 import re
@@ -36,11 +40,22 @@ _NOME_DO_REGISTRO = "celular_aparelhos"
 _NOME_DO_TOKEN_ANTIGO = "celular"
 _CHAVE_LIGADO = "celular_ligado"
 _CHAVE_INTERNET_ACEITA = "celular_internet_aceita"
+_CHAVE_INTERNET_LIGADA = "celular_internet_ligada"
+# Ultimo endereco publico que ficou no ar: se o seguinte for outro, os
+# aparelhos pareados por ele nao tem mais para onde ir.
+_CHAVE_ULTIMO_ENDERECO = "celular_endereco_internet"
+# Endereco fixo: o nome fica nas preferencias; a chave do tunel, no cofre.
+_CHAVE_ENDERECO_FIXO = "celular_endereco_fixo"
+_NOME_DA_CHAVE_DO_TUNEL = "celular_tunel"
+# Endereco temporario esquecido ligado: sem nenhum acesso de fora por este
+# tempo, o Lumina fecha a porta sozinho.
+_HORAS_SEM_USO = 8
 _LADO_QR = 200
 _MAX_NA_LISTA = 5
 _RE_IP = re.compile(r"//([\d.]+):")
 
-_estado = {"servidor": None, "modal": None, "tunel": None}
+_estado = {"servidor": None, "modal": None, "tunel": None, "internet_desde": None,
+           "vigia": False, "faixa": None}
 
 
 # ------------------------------------------------------------------ SERVIDOR
@@ -96,6 +111,94 @@ def tunel():
     return _estado["tunel"]
 
 
+def endereco_fixo():
+    """{"endereco", "token"} do tunel proprio da pessoa, ou None."""
+    try:
+        config = _config()
+        endereco = (config.obter(_CHAVE_ENDERECO_FIXO, "") or "").strip()
+        token = config.obter_chave(_NOME_DA_CHAVE_DO_TUNEL)
+    except Exception as erro:
+        print(f"[Celular] Endereco fixo nao pode ser lido: {erro}")
+        return None
+    if endereco and token:
+        return {"endereco": endereco, "token": token}
+    return None
+
+
+def guardar_endereco_fixo(endereco, token):
+    """Guarda (ou, com vazios, apaga) o endereco fixo."""
+    config = _config()
+    config.definir(_CHAVE_ENDERECO_FIXO, endereco or "")
+    config.definir_chave(_NOME_DA_CHAVE_DO_TUNEL, token or "")
+
+
+def ligar_internet():
+    """Abre o endereco publico (fixo, se houver). O servidor ja esta ligado."""
+    srv = servidor()
+    if not srv.ativo:
+        return False
+    tunel().ligar(srv.porta, endereco_fixo())
+    _fechar_faixa()
+    try:
+        _config().definir_bool(_CHAVE_INTERNET_LIGADA, True)
+    except Exception as erro:
+        print(f"[Celular] Escolha nao pode ser guardada: {erro}")
+    return True
+
+
+def internet_no_ar():
+    atual = _estado["tunel"]
+    return atual is not None and atual.estado == "ativo" and bool(atual.url)
+
+
+def _refletir_na_estante():
+    """O icone de celular da estante fica aceso enquanto a biblioteca esta
+    alcancavel pela internet: ninguem esquece a porta aberta sem ver."""
+    try:
+        estante = getattr(C._RAIZ_UI["raiz"], "telas", {}).get("estante")
+        if estante is not None:
+            estante.refletir_celular(internet_no_ar())
+    except Exception as erro:
+        print(f"[Celular] Indicador da estante: {erro}")
+
+
+def _vigiar_internet():
+    """De minuto em minuto: endereco temporario sem nenhum acesso de fora ha
+    horas e desligado. (O fixo fica: e para isso que ele existe.)"""
+    _estado["vigia"] = False
+    if not internet_no_ar():
+        return
+    atual = tunel()
+    if not atual.fixo:
+        from services.aparelhos import INTERNET
+        usos = [a["ultimo"] for a in servidor().aparelhos.listar() if a["origem"] == INTERNET]
+        ultimo = max(usos + [_estado["internet_desde"] or time.time()])
+        if time.time() - ultimo > _HORAS_SEM_USO * 3600:
+            desligar_internet()
+            try:
+                # Ninguem usou: a abertura seguinte nao pergunta se e para religar.
+                _config().definir_bool(_CHAVE_INTERNET_LIGADA, False)
+            except Exception as erro:
+                print(f"[Celular] Escolha nao pode ser guardada: {erro}")
+            _avisar_na_tela(f"O acesso pela internet foi desligado: ninguém o usou nas "
+                            f"últimas {_HORAS_SEM_USO} horas.", "info", 9000)
+            janela = _janela_aberta()
+            if janela is not None:
+                janela.tunel_mudou()
+            return
+    _agendar_vigia()
+
+
+def _agendar_vigia():
+    if _estado["vigia"]:
+        return
+    try:
+        C._RAIZ_UI["raiz"].after(60000, _vigiar_internet)
+        _estado["vigia"] = True
+    except Exception:
+        pass
+
+
 def _janela_aberta():
     modal = _estado["modal"]
     if modal is not None and C._existe(modal):
@@ -145,14 +248,26 @@ def _tunel_mudou():
         from services import tunel as modulo
         from services.aparelhos import INTERNET
         atual, srv = tunel(), servidor()
-        antes = srv.endereco_internet
         srv.endereco_internet = atual.url if atual.estado == modulo.ATIVO else None
-        if srv.endereco_internet != antes:
-            # Endereco novo (ou nenhum): os aparelhos pareados pelo endereco
-            # anterior ficaram com uma chave que nao abre mais nada.
-            srv.aparelhos.remover_todos(INTERNET)
+        if srv.endereco_internet:
+            # Endereco DIFERENTE do ultimo: os aparelhos pareados pelo anterior
+            # ficaram com uma chave que nao abre mais nada. Com endereco fixo
+            # ele e sempre o mesmo, e os aparelhos continuam valendo.
+            try:
+                config = _config()
+                if config.obter(_CHAVE_ULTIMO_ENDERECO, "") != srv.endereco_internet:
+                    srv.aparelhos.remover_todos(INTERNET)
+                    config.definir(_CHAVE_ULTIMO_ENDERECO, srv.endereco_internet)
+            except Exception as erro:
+                print(f"[Celular] Endereco publico nao pode ser guardado: {erro}")
+            if _estado["internet_desde"] is None:
+                _estado["internet_desde"] = time.time()
+            _agendar_vigia()
+        else:
+            _estado["internet_desde"] = None
         if atual.estado == modulo.ERRO:
             _avisar_na_tela(atual.mensagem, "erro", 9000)
+        _refletir_na_estante()
         janela = _janela_aberta()
         if janela is not None:
             janela.tunel_mudou()
@@ -181,10 +296,81 @@ def ligar_se_estava_ligado():
         if not _config().obter_bool(_CHAVE_LIGADO, False):
             return False
         servidor().iniciar()
-        return True
     except Exception as erro:
         print(f"[Celular] Nao foi possivel religar o leitor de celular: {erro}")
         return False
+    try:
+        # So o endereco FIXO volta sozinho: os aparelhos pareados por ele
+        # continuam valendo, e a pessoa pode estar longe do computador.
+        if _config().obter_bool(_CHAVE_INTERNET_LIGADA, False) and endereco_fixo():
+            ligar_internet()
+    except Exception as erro:
+        print(f"[Celular] Nao foi possivel religar o acesso pela internet: {erro}")
+    return True
+
+
+def internet_ficou_para_tras():
+    """Na abertura do Lumina: o acesso pela internet estava ligado quando o
+    programa fechou e nao voltou sozinho (endereco temporario). O celular
+    pareado por ele esta sem alcancar o computador, e so quem esta aqui pode
+    religar -- a estante avisa."""
+    try:
+        if not _config().obter_bool(_CHAVE_INTERNET_LIGADA, False) or endereco_fixo():
+            return False
+        srv = _estado["servidor"]
+        return srv is not None and srv.ativo and not internet_no_ar()
+    except Exception as erro:
+        print(f"[Celular] Aviso da internet: {erro}")
+        return False
+
+
+def _fechar_faixa():
+    faixa, _estado["faixa"] = _estado.get("faixa"), None
+    if faixa is not None and C._existe(faixa):
+        try:
+            faixa.destroy()
+        except Exception:
+            pass
+
+
+def faixa_da_internet(raiz):
+    """Aviso discreto no topo da janela, na abertura: "o celular nao alcanca
+    o Lumina fora de casa [Ligar agora] [Agora nao]". Nao e modal.
+
+    "Ligar agora" abre a janela Ler no celular ja preparando o endereco: como
+    ele e novo, o celular precisa ler o QR code que aparece ali. "Agora nao"
+    vale como desligar: o aviso nao volta na abertura seguinte."""
+    _fechar_faixa()
+    faixa = C.quadro(raiz, "superficie_alt", raio=RAIO["pill"],
+                     border_width=1, border_color=T.borda)
+    C.rotulo(faixa, "O acesso pela internet está desligado: o celular não "
+                    "alcança o Lumina fora de casa.", 12, "bold").pack(
+        side="left", padx=(ESP["lg"], ESP["md"]), pady=ESP["sm"])
+
+    def ligar():
+        _fechar_faixa()
+        janela = abrir_ler_no_celular(raiz)
+        try:
+            janela._lumina_celular._ligar_internet()
+        except Exception as erro:
+            print(f"[Celular] Nao foi possivel ligar pela faixa: {erro}")
+
+    def agora_nao():
+        _fechar_faixa()
+        try:
+            _config().definir_bool(_CHAVE_INTERNET_LIGADA, False)
+        except Exception as erro:
+            print(f"[Celular] Escolha nao pode ser guardada: {erro}")
+
+    C.botao(faixa, "Ligar agora", ligar, largura=110, altura=28).pack(
+        side="left", pady=ESP["xs"])
+    C.botao(faixa, "Agora não", agora_nao, largura=90, altura=28,
+            variante="fantasma").pack(side="left", padx=(ESP["xs"], ESP["sm"]),
+                                      pady=ESP["xs"])
+    faixa.place(relx=0.5, y=ESP["md"], anchor="n")
+    faixa.lift()
+    _estado["faixa"] = faixa
+    return faixa
 
 
 def desligar_internet():
@@ -196,10 +382,10 @@ def desligar_internet():
         except Exception as erro:
             print(f"[Celular] Falha ao fechar o endereco publico: {erro}")
     srv = _estado["servidor"]
-    if srv is not None and srv.endereco_internet:
+    if srv is not None:
         srv.endereco_internet = None
-        from services.aparelhos import INTERNET
-        srv.aparelhos.remover_todos(INTERNET)
+    _estado["internet_desde"] = None
+    _refletir_na_estante()
 
 
 def parar_servidor():
@@ -276,17 +462,23 @@ def texto_do_estado(estado):
     return frase
 
 
-def texto_do_tunel(estado, progresso=0.0, mensagem=""):
+def texto_do_tunel(estado, progresso=0.0, mensagem="", fixo=False):
     """Situacao do acesso pela internet, em uma frase."""
     if estado == "baixando":
         return f"Baixando o programa auxiliar da Cloudflare… {int(progresso * 100)}%"
     if estado == "ligando":
         return "Abrindo o endereço público… (leva até meio minuto)"
+    if estado == "ativo" and fixo:
+        return ("No ar, no seu endereço fixo. Só entra aparelho pareado pelo QR code, e "
+                "quem já pareou continua valendo. Volta ligado quando o Lumina abrir.")
     if estado == "ativo":
         return ("No ar. O endereço abre de qualquer lugar, mas só entra aparelho pareado "
                 "pelo QR code. Vale até você desligar ou fechar o Lumina.")
     if estado == "erro":
         return mensagem or "O endereço público não pôde ser aberto."
+    if fixo:
+        return ("Desligado. Ligue para ler fora de casa pelo seu endereço fixo. O "
+                "computador precisa ficar ligado, com o Lumina aberto.")
     return ("Desligado. Ligue para ler fora de casa, pelos dados móveis ou por outro "
             "Wi-Fi. O computador precisa ficar ligado, com o Lumina aberto.")
 
@@ -404,7 +596,12 @@ class _JanelaCelular:
         self.chave_internet.pack(fill="x")
         self.rotulo_internet = C.rotulo(self.area, "", 11, "normal", "texto_suave",
                                         wraplength=largura_texto, justify="left")
-        self.rotulo_internet.pack(fill="x", pady=(ESP["xs"], ESP["sm"]))
+        self.rotulo_internet.pack(fill="x", pady=(ESP["xs"], 0))
+        self.botao_fixo = C.botao(self.area, "", self._abrir_endereco_fixo, largura=250,
+                                  altura=26, variante="secundario")
+        self.botao_fixo.pack(anchor="w", pady=(0, ESP["sm"]))
+        C.Tooltip(self.botao_fixo, "Com um endereço fixo, você pareia o celular uma vez "
+                                   "e o atalho da tela inicial funciona sempre.")
 
         # Aparece so com a internet no ar: escolhe para qual endereco e o QR.
         self.seletor_via = ctk.CTkSegmentedButton(
@@ -478,6 +675,10 @@ class _JanelaCelular:
     def _alternar_internet(self):
         if self.var_internet.get() != "1":
             desligar_internet()
+            try:
+                _config().definir_bool(_CHAVE_INTERNET_LIGADA, False)
+            except Exception as erro:
+                print(f"[Celular] Escolha nao pode ser guardada: {erro}")
             self.via = "rede"
             self._refletir()
             return
@@ -500,8 +701,21 @@ class _JanelaCelular:
         if not self.servidor.ativo:
             return
         self.var_internet.set("1")
-        self.tunel.ligar(self.servidor.porta)
+        ligar_internet()
         self._refletir()
+
+    def _abrir_endereco_fixo(self):
+        abrir_endereco_fixo(self.modal, self._endereco_fixo_mudou)
+
+    def _endereco_fixo_mudou(self):
+        """Endereco fixo salvo ou removido: se a internet estava ligada,
+        religa ja do jeito novo."""
+        from services import tunel as modulo
+        if self.tunel.estado in (modulo.BAIXANDO, modulo.LIGANDO, modulo.ATIVO):
+            desligar_internet()
+            ligar_internet()
+        if C._existe(self.modal):
+            self._refletir()
 
     def _trocar_via(self, valor):
         self.via = "internet" if valor == _VIA_INTERNET else "rede"
@@ -582,8 +796,13 @@ class _JanelaCelular:
         estado = self.tunel.estado
         self.var_internet.set("1" if estado in (modulo.BAIXANDO, modulo.LIGANDO,
                                                 modulo.ATIVO) else "0")
+        fixo = endereco_fixo()
+        self.botao_fixo.configure(
+            text=("Endereço fixo: " + fixo["endereco"].replace("https://", "")) if fixo
+            else "Usar um endereço fixo…")
         self.rotulo_internet.configure(
-            text=texto_do_tunel(estado, self.tunel.progresso, self.tunel.mensagem),
+            text=texto_do_tunel(estado, self.tunel.progresso, self.tunel.mensagem,
+                                fixo=bool(fixo)),
             text_color=T.perigo if estado == modulo.ERRO else T.texto_suave)
         no_ar = estado == modulo.ATIVO and bool(self.tunel.url)
         if no_ar:
@@ -770,6 +989,87 @@ class _JanelaCelular:
         except Exception:
             pass
         self.modal.after(1000, self._acompanhar)
+
+
+_PASSOS_DO_ENDERECO_FIXO = (
+    "Com um endereço fixo o celular é pareado uma vez só, e o atalho da tela inicial "
+    "passa a funcionar sempre. É preciso ter uma conta gratuita na Cloudflare e um "
+    "domínio (site) cadastrado nela.\n\n"
+    "1.  No painel da Cloudflare, abra Zero Trust › Networks › Tunnels e crie um túnel.\n"
+    "2.  Em “Public hostname”, escolha o endereço (por exemplo ler.seudominio.com) e "
+    "aponte para o serviço HTTP  localhost:8765.\n"
+    "3.  Copie a chave do túnel (o texto comprido que começa com eyJ) e cole abaixo, "
+    "junto com o endereço escolhido.")
+
+
+def abrir_endereco_fixo(pai, ao_mudar=None):
+    """Janela para informar (ou remover) o endereco fixo do tunel proprio."""
+    from services import tunel as modulo
+    modal = C.Janela(pai)
+    C.preparar_modal(modal, "Endereço fixo", 500, 420, pai.winfo_toplevel())
+    corpo = C.quadro(modal, "transparent")
+    corpo.pack(fill="both", expand=True, padx=ESP["xl"], pady=ESP["lg"])
+    atual = endereco_fixo()
+
+    rodape = C.quadro(corpo, "transparent")
+    rodape.pack(side="bottom", fill="x", pady=(ESP["md"], 0))
+    aviso = C.rotulo(corpo, "", 11, "normal", "perigo", wraplength=440, justify="left")
+    aviso.pack(side="bottom", fill="x")
+
+    C.rotulo(corpo, "Endereço fixo para ler fora de casa", 16, "bold").pack(fill="x")
+    C.rotulo(corpo, _PASSOS_DO_ENDERECO_FIXO, 11, "normal", "texto_suave", wraplength=440,
+             justify="left").pack(fill="x", pady=(ESP["xs"], ESP["md"]))
+    C.rotulo(corpo, "Endereço", 11, "bold").pack(fill="x")
+    campo_endereco = C.campo(corpo, placeholder="ler.seudominio.com", largura=440, altura=34)
+    campo_endereco.pack(fill="x", pady=(2, ESP["sm"]))
+    C.rotulo(corpo, "Chave do túnel", 11, "bold").pack(fill="x")
+    campo_token = C.campo(corpo, placeholder="eyJ… (fica guardada cifrada neste computador)",
+                          largura=440, altura=34, show="•")
+    campo_token.pack(fill="x", pady=(2, 0))
+    if atual:
+        campo_endereco.insert(0, atual["endereco"].replace("https://", ""))
+        campo_token.insert(0, atual["token"])
+
+    def concluir(mensagem):
+        C.fechar_modal(modal)
+        if ao_mudar:
+            ao_mudar()
+        C.Toast.mostrar(pai, mensagem, "ok", 4000)
+
+    def salvar(_=None):
+        endereco = modulo.normalizar_endereco(campo_endereco.get())
+        token = modulo.extrair_token(campo_token.get())
+        if not endereco:
+            aviso.configure(text="Digite só o nome do endereço, como ler.seudominio.com.")
+            campo_endereco.focus_set()
+            return
+        if not token:
+            aviso.configure(text="Cole a chave do túnel inteira (o texto que começa com eyJ).")
+            campo_token.focus_set()
+            return
+        try:
+            guardar_endereco_fixo(endereco, token)
+        except Exception as erro:
+            aviso.configure(text=f"Não foi possível guardar: {C.mensagem_erro(erro)}")
+            return
+        concluir("Endereço fixo guardado. Ligue o acesso pela internet para usar.")
+
+    def remover():
+        try:
+            guardar_endereco_fixo("", "")
+        except Exception as erro:
+            aviso.configure(text=f"Não foi possível remover: {C.mensagem_erro(erro)}")
+            return
+        concluir("Endereço fixo removido. A internet volta a usar endereço temporário.")
+
+    C.botao(rodape, "Salvar", salvar, largura=110).pack(side="right")
+    C.botao(rodape, "Cancelar", lambda: C.fechar_modal(modal), largura=100,
+            variante="secundario").pack(side="right", padx=ESP["sm"])
+    if atual:
+        C.botao(rodape, "Remover", remover, largura=100, variante="perigo").pack(side="left")
+    campo_token.bind("<Return>", salvar)
+    C.ajustar_ao_conteudo(modal, corpo)
+    return modal
 
 
 def abrir_ler_no_celular(pai):

@@ -272,6 +272,8 @@ class ServidorCelularTestes(unittest.TestCase):
         html = corpo.decode("utf-8")
         self.assertEqual(status, 403)
         self.assertIn('data-modo="recusado"', html)
+        self.assertIn('data-motivo="sem_chave"', html)
+        self.assertEqual(cabecalhos["X-Lumina-Motivo"], "sem_chave")
         self.assertIn('id="ler"', html)
         self.assertIn(f'src="/conectar.js?v={APP_VERSAO}"', html)
         self.assertIn("Acesso não autorizado", html)
@@ -289,6 +291,8 @@ class ServidorCelularTestes(unittest.TestCase):
         html = corpo.decode("utf-8")
         self.assertEqual(status, 200)
         self.assertIn('data-modo="fora"', html)
+        self.assertIn('data-motivo="fora"', html)
+        self.assertNotIn("X-Lumina-Motivo", cabecalhos)
         self.assertIn("não respondeu", html)
         self.assertNotIn("Livro de Teste", html)
         # So ela pode testar, com uma imagem, o endereco novo do Lumina.
@@ -302,8 +306,15 @@ class ServidorCelularTestes(unittest.TestCase):
         self.assertIn("javascript", cabecalhos["Content-Type"])
         self.assertIn(f'var VERSAO = "{APP_VERSAO}";'.encode(), corpo)
         self.assertNotIn(b"__VERSAO__", corpo)
-        # O guardiao so guarda a pagina de conectar: nada da biblioteca.
-        self.assertNotIn(b"/api/", corpo)
+        # O guardiao so guarda sozinho a pagina de conectar. Da biblioteca,
+        # ele ENTREGA o que a pessoa mandou baixar (app.js), sem nunca gravar
+        # nada de passagem -- e apaga tudo quando o aparelho perde o acesso.
+        self.assertEqual(corpo.count(b"addAll("), 1)
+        self.assertNotIn(b".put(", corpo)
+        self.assertIn(b'var ARQUIVOS = ["/conectar.html", "/conectar.js?v=" + VERSAO, '
+                      b'"/icone-192.png"];', corpo)
+        self.assertIn(b"X-Lumina-Motivo", corpo)
+        self.assertIn(b"apagarBaixados", corpo)
         for caminho in ("/conectar.html", "/conectar.js", "/sw.js"):
             self.assertIn(self.cliente.pedir(caminho, metodo="POST", corpo={}, token=None)[0],
                           (403, 405), caminho)
@@ -368,6 +379,38 @@ class ServidorCelularTestes(unittest.TestCase):
         # Os outros aparelhos nao sentem nada.
         self.assertEqual(self.cliente.pedir("/api/estante")[0], 200)
 
+    def test_aparelho_removido_e_avisado_para_apagar_o_que_baixou(self):
+        """Removido no computador, o celular recebe o motivo em TODA resposta
+        recusada (JSON, pagina ou figura): e o sinal para apagar os livros que
+        tinha baixado (web_celular/sw.js e app.js)."""
+        for caminho in ("/api/estante", "/", f"/api/capa/{self.id_texto}"):
+            antes = {aparelho["id"] for aparelho in self.servidor.aparelhos.listar()}
+            novo = Cliente(self.servidor)
+            self.assertEqual(novo.pedir(caminho)[0], 200, caminho)
+            (id_aparelho,) = {a["id"] for a in self.servidor.aparelhos.listar()} - antes
+            self.servidor.aparelhos.remover(id_aparelho)
+            status, cabecalhos, corpo = novo.pedir(caminho)
+            self.assertEqual(status, 403, caminho)
+            self.assertEqual(cabecalhos["X-Lumina-Motivo"], "removido", caminho)
+            if caminho == "/":
+                self.assertIn('data-motivo="removido"', corpo.decode("utf-8"))
+        # Resposta aceita nao leva o cabecalho.
+        self.assertNotIn("X-Lumina-Motivo", self.cliente.pedir("/api/estante")[1])
+
+    def test_o_leitor_guardado_no_celular_nao_guarda_nada_sozinho(self):
+        """Os livros baixados ficam em dois guardados com nome combinado entre
+        o app.js (que baixa) e o sw.js/conectar.js (que entregam e apagam)."""
+        arquivos = {}
+        for nome in ("/app.js", "/sw.js", "/conectar.js"):
+            arquivos[nome] = self.cliente.pedir(nome)[2].decode("utf-8")
+        for nome, texto in arquivos.items():
+            self.assertIn("lumina-casca-v1", texto, nome)
+            self.assertIn("lumina-livros", texto, nome)
+        # Baixar so existe onde o navegador garante o https.
+        self.assertIn("window.isSecureContext && window.caches", arquivos["/app.js"])
+        self.assertIn('motivo === "removido" || motivo === "reuso"', arquivos["/app.js"])
+        self.assertIn('motivo === "removido" || motivo === "reuso"', arquivos["/conectar.js"])
+
     def test_travessia_de_caminho_e_recusada(self):
         tentativas = [
             "/../configuracoes.py", "/app.js/../../main.py", "/%2e%2e/%2e%2e/main.py",
@@ -382,8 +425,9 @@ class ServidorCelularTestes(unittest.TestCase):
             self.assertNotIn(b"SQLite format", corpo, caminho)
 
     def test_metodo_de_escrita_so_onde_se_grava(self):
-        # So a posicao, o marcador e o grifo aceitam POST.
-        for caminho in ("/api/estante", f"/api/livro/{self.id_texto}",
+        # So a posicao, o marcador, o grifo, a nota e a resposta de um cartao
+        # de revisao aceitam POST.
+        for caminho in ("/api/estante", "/api/revisao", f"/api/livro/{self.id_texto}",
                         f"/api/livro/{self.id_texto}/paginas?de=0",
                         f"/api/livro/{self.id_texto}/busca?q=leitura",
                         f"/api/livro/{self.id_texto}/marcacoes"):
@@ -487,6 +531,7 @@ class ServidorCelularTestes(unittest.TestCase):
         self.assertEqual(livro["formato"], "pdf")
         self.assertIn("progresso", livro)
         self.assertTrue(livro["capa"].startswith(f"/api/capa/{self.id_texto}"))
+        self.assertEqual(dados["revisao"], 0)        # nenhum cartao de revisao vencido
 
     def test_capa_e_uma_imagem(self):
         status, cabecalhos, corpo = self.cliente.pedir(f"/api/capa/{self.id_texto}")
@@ -949,6 +994,95 @@ class MarcacoesTestes(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(BancoBiblioteca().paginas_com_grifo(self.id_texto) or [], [])
 
+    # ----------------------------------------------------------------- notas
+    def _anotar(self, corpo, id_livro=None, **opcoes):
+        return self.cliente.json(f"/api/livro/{id_livro or self.id_texto}/nota",
+                                 metodo="POST", corpo=corpo, **opcoes)
+
+    def test_nota_escrita_no_celular_e_a_mesma_do_computador(self):
+        banco = BancoBiblioteca()
+        avisos = []
+        self.servidor.ao_mudar_marcacoes = lambda id_livro, pagina: avisos.append((id_livro, pagina))
+        try:
+            for _ in range(2):                   # repetir o pedido da no mesmo
+                status, dados = self._anotar({"pagina": 1, "texto": "  Reler a definição.\n"})
+                self.assertEqual(status, 200)
+                self.assertEqual((dados["pagina"], dados["texto"]), (1, "Reler a definição."))
+                self.assertEqual(dados["notas"], [{"p": 1, "x": "Reler a definição."}])
+            self.assertEqual(banco.obter_nota(self.id_texto, 1), "Reler a definição.")
+            self.assertEqual(banco.estado_da_pagina(self.id_texto, 1), (False, True))
+
+            # Trocar o texto, com acento e quebra de linha.
+            status, dados = self._anotar({"pagina": 1, "texto": "Linha um.\nLinha dois: ação."})
+            self.assertEqual(status, 200)
+            self.assertEqual(banco.obter_nota(self.id_texto, 1), "Linha um.\nLinha dois: ação.")
+
+            # O caminho inverso: escrita no computador, aparece no celular.
+            banco.salvar_nota(self.id_texto, 3, "Do computador.")
+            _status, dados = self.cliente.json(f"/api/livro/{self.id_texto}/marcacoes")
+            self.assertEqual(dados["notas"], [{"p": 1, "x": "Linha um.\nLinha dois: ação."},
+                                              {"p": 3, "x": "Do computador."}])
+
+            # Texto vazio apaga (e apagar o que ja nao existe nao avisa ninguem).
+            for _ in range(2):
+                status, dados = self._anotar({"pagina": 1, "texto": "   "})
+                self.assertEqual((status, dados["texto"]), (200, ""))
+            self.assertEqual(banco.obter_nota(self.id_texto, 1), "")
+            self.assertEqual([p for p, _nota in banco.listar_notas(self.id_texto)], [3])
+        finally:
+            self.servidor.ao_mudar_marcacoes = None
+            banco.salvar_nota(self.id_texto, 1, "")
+            banco.salvar_nota(self.id_texto, 3, "")
+        # Avisa o computador so quando a nota muda de verdade.
+        self.assertEqual(avisos, [(self.id_texto, 1)] * 3)
+
+    def test_nota_escrita_sem_o_computador_nao_apaga_a_que_mudou_la(self):
+        """`base` e a nota que o celular conhecia quando escreveu sem o
+        computador por perto. Se ela mudou la nesse meio tempo, ficam as duas."""
+        banco = BancoBiblioteca()
+        try:
+            # Ninguem mexeu no computador: a nota do celular entra no lugar.
+            banco.salvar_nota(self.id_texto, 2, "Antiga.")
+            status, dados = self._anotar({"pagina": 2, "texto": "Nova.", "base": "Antiga."})
+            self.assertEqual((status, dados["texto"]), (200, "Nova."))
+            # Mudou no computador: nada se perde.
+            banco.salvar_nota(self.id_texto, 2, "Mudada no computador.")
+            status, dados = self._anotar({"pagina": 2, "texto": "Do celular.", "base": "Nova."})
+            self.assertEqual(status, 200)
+            self.assertEqual(banco.obter_nota(self.id_texto, 2),
+                             "Mudada no computador.\n\nDo celular.")
+            # Apagada no celular, mas mudada no computador: a do computador fica.
+            banco.salvar_nota(self.id_texto, 2, "Outra do computador.")
+            status, dados = self._anotar({"pagina": 2, "texto": "", "base": "Nova."})
+            self.assertEqual((status, dados["texto"]), (200, "Outra do computador."))
+            self.assertEqual(banco.obter_nota(self.id_texto, 2), "Outra do computador.")
+            # Sem nota no computador, `base` nao atrapalha.
+            banco.salvar_nota(self.id_texto, 2, "")
+            status, dados = self._anotar({"pagina": 2, "texto": "Primeira.", "base": ""})
+            self.assertEqual(banco.obter_nota(self.id_texto, 2), "Primeira.")
+            # Repetir o mesmo pedido (Wi-Fi ruim) nao duplica o texto.
+            status, dados = self._anotar({"pagina": 2, "texto": "Primeira.", "base": ""})
+            self.assertEqual(banco.obter_nota(self.id_texto, 2), "Primeira.")
+        finally:
+            banco.salvar_nota(self.id_texto, 2, "")
+
+    def test_nota_invalida(self):
+        grande = "x" * (servidor_celular._MAX_NOTA + 1)
+        for corpo in (b"nao e json", {}, {"texto": "sem pagina"}, {"pagina": "x", "texto": "a"},
+                      {"pagina": -1, "texto": "a"}, {"pagina": 4, "texto": "a"},
+                      {"pagina": 0, "texto": 5}, {"pagina": 0, "texto": ["a"]},
+                      {"pagina": 0, "texto": "a", "base": 3}, {"pagina": 0, "texto": grande}, [1]):
+            status, dados = self._anotar(corpo)
+            self.assertEqual(status, 400, str(corpo)[:60])
+            self.assertIn("erro", dados)
+        status, _dados = self.cliente.json(f"/api/livro/{self.id_texto}/nota")
+        self.assertEqual(status, 405)
+        status, _dados = self._anotar({"pagina": 0, "texto": "sem chave"}, token=None)
+        self.assertEqual(status, 403)
+        status, _dados = self._anotar({"pagina": 0, "texto": "a"}, id_livro="naoexiste")
+        self.assertEqual(status, 404)
+        self.assertEqual(BancoBiblioteca().listar_notas(self.id_texto), [])
+
     # ---------------------------------------------------------------- pastas
     def test_estante_traz_as_pastas(self):
         from database.pastas import BancoPastas
@@ -968,6 +1102,130 @@ class MarcacoesTestes(unittest.TestCase):
             pastas.definir_pasta_do_livro(self.id_outro, None)
             pastas.excluir(provas)
             pastas.excluir(estudos)
+
+
+class RevisaoTestes(unittest.TestCase):
+    """Cartoes de revisao no celular: a fila e o agendamento sao os de
+    services/revisao.py, os mesmos da janela "Revisao" do computador."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pasta = tempfile.mkdtemp(prefix="lumina_cel_")
+        novo_banco(cls.pasta)
+        cls._ocr_antes = MotorReflow.ocr_ativo
+        MotorReflow.ocr_ativo = False
+        cls.id_texto = cadastrar(criar_livro_de_texto(os.path.join(cls.pasta, "texto.pdf")))
+        cls.servidor = ServidorCelular(porta=0)
+        cls.servidor.iniciar()
+        cls.cliente = Cliente(cls.servidor)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.servidor.parar()
+        MotorReflow.ocr_ativo = cls._ocr_antes
+        sqlite_db.fechar_conexao()
+
+    def setUp(self):
+        with sqlite_db.conexao() as conn:
+            conn.execute("DELETE FROM cartoes_revisao")
+            conn.execute("DELETE FROM grifos")
+            conn.execute("DELETE FROM anotacoes")
+
+    def _responder(self, corpo, **opcoes):
+        return self.cliente.json("/api/revisao/responder", metodo="POST", corpo=corpo, **opcoes)
+
+    def test_grifo_vira_cartao_e_aparece_no_celular(self):
+        from services import revisao
+        banco = BancoBiblioteca()
+        status, dados = self.cliente.json("/api/revisao")
+        self.assertEqual((status, dados), (200, {"pendentes": 0, "cartoes": []}))
+
+        # Grifo feito no computador, com nota na pagina: frente e verso.
+        id_grifo = banco.adicionar_grifo(self.id_texto, 2, 0, 12, "Trecho grifado", "verde")
+        banco.salvar_nota(self.id_texto, 2, "Por que isto importa.")
+        id_livre = revisao.criar_cartao_livre("Pergunta solta?", "Resposta solta.")
+        futuro = revisao.criar_cartao_livre("So amanha", "")
+        revisao.registrar_resposta(futuro, 4)        # ja respondido hoje: sai da fila
+
+        # A estante ja traz a contagem (o grifo novo vira cartao ali mesmo).
+        _status, estante = self.cliente.json("/api/estante")
+        self.assertEqual(estante["revisao"], 2)
+
+        status, dados = self.cliente.json("/api/revisao")
+        self.assertEqual((status, dados["pendentes"]), (200, 2))
+        cartoes = {cartao["frente"]: cartao for cartao in dados["cartoes"]}
+        self.assertEqual(set(cartoes), {"Trecho grifado", "Pergunta solta?"})
+        do_grifo = cartoes["Trecho grifado"]
+        self.assertEqual((do_grifo["verso"], do_grifo["livro"], do_grifo["pagina"], do_grifo["novo"]),
+                         ("Por que isto importa.", self.id_texto, 2, True))
+        self.assertEqual(do_grifo["titulo"], "Livro de Teste do Celular")
+        self.assertEqual(do_grifo["id"], revisao.criar_cartao_de_grifo(id_grifo))
+        livre = cartoes["Pergunta solta?"]
+        self.assertEqual((livre["id"], livre["verso"], livre["livro"], livre["pagina"]),
+                         (id_livre, "Resposta solta.", None, None))
+        # A mesma fila, na mesma ordem, que a janela do computador monta.
+        self.assertEqual([cartao["id"] for cartao in dados["cartoes"]],
+                         [cartao.id_cartao for cartao in revisao.cartoes_para_hoje(limite=50)])
+
+    def test_resposta_usa_o_agendamento_do_computador(self):
+        import datetime
+        from services import revisao
+        ids = [revisao.criar_cartao_livre(f"Cartão {n}", "verso") for n in range(4)]
+        gemeo = revisao.criar_cartao_livre("Gêmeo", "verso")
+        avisos = []
+        self.servidor.ao_mudar_revisao = avisos.append
+        hoje = datetime.date.today()
+        try:
+            for id_cartao, nota in zip(ids, (1, 3, 4, 5)):
+                status, dados = self._responder({"cartao": id_cartao, "nota": nota})
+                self.assertEqual(status, 200, nota)
+                cartao = revisao.obter_cartao(id_cartao)
+                # O que o SM-2 do computador daria para a mesma nota.
+                esperado = revisao.calcular_sm2(revisao.FACILIDADE_INICIAL, 0, 0, nota)
+                self.assertEqual((cartao.facilidade, cartao.intervalo_dias, cartao.repeticoes),
+                                 esperado, nota)
+                self.assertEqual(cartao.ultima_revisao, hoje.isoformat())
+                self.assertEqual(dados["proxima"],
+                                 (hoje + datetime.timedelta(days=esperado[1])).isoformat())
+                self.assertEqual((dados["cartao"], dados["intervalo"]), (id_cartao, esperado[1]))
+            # Igual a responder no computador.
+            revisao.registrar_resposta(gemeo, 5)
+            do_celular, do_computador = revisao.obter_cartao(ids[3]), revisao.obter_cartao(gemeo)
+            self.assertEqual((do_celular.facilidade, do_celular.proxima_revisao),
+                             (do_computador.facilidade, do_computador.proxima_revisao))
+        finally:
+            self.servidor.ao_mudar_revisao = None
+        # O computador e avisado a cada resposta, com quantos ainda faltam hoje.
+        self.assertEqual(avisos, [4, 3, 2, 1])
+        self.assertEqual(dados["pendentes"], 1)
+        self.assertEqual(self.cliente.json("/api/revisao")[1]["pendentes"], 0)
+
+    def test_resposta_invalida(self):
+        from services import revisao
+        id_cartao = revisao.criar_cartao_livre("Frente", "Verso")
+        avisos = []
+        self.servidor.ao_mudar_revisao = avisos.append
+        try:
+            for corpo in (b"nao e json", {}, {"cartao": id_cartao}, {"nota": 4},
+                          {"cartao": id_cartao, "nota": 6}, {"cartao": id_cartao, "nota": -1},
+                          {"cartao": id_cartao, "nota": "4"}, {"cartao": str(id_cartao), "nota": 4},
+                          {"cartao": id_cartao, "nota": True}, {"cartao": id_cartao, "nota": 4.5},
+                          [id_cartao, 4]):
+                status, dados = self._responder(corpo)
+                self.assertEqual(status, 400, str(corpo))
+                self.assertIn("erro", dados)
+            status, _dados = self._responder({"cartao": 987654, "nota": 4})
+            self.assertEqual(status, 404)
+            self.assertEqual(self.cliente.json("/api/revisao/responder")[0], 405)
+            self.assertEqual(self.cliente.json("/api/revisao", metodo="POST", corpo={})[0], 405)
+            # Sem chave nao le nem responde.
+            self.assertEqual(self.cliente.json("/api/revisao", token=None)[0], 403)
+            self.assertEqual(self._responder({"cartao": id_cartao, "nota": 4}, token=None)[0], 403)
+        finally:
+            self.servidor.ao_mudar_revisao = None
+        cartao = revisao.obter_cartao(id_cartao)
+        self.assertTrue(cartao.novo)
+        self.assertEqual(avisos, [])
 
 
 class EncerramentoTestes(unittest.TestCase):

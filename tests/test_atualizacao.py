@@ -249,6 +249,37 @@ class TestScripts(unittest.TestCase):
         self.assertIn('start "" "%ALVO%"', texto)
         self.assertLess(texto.index(":livre"), texto.index("/VERYSILENT"))
 
+    def test_lumina_reaberto_nao_herda_a_pasta_temporaria_da_versao_antiga(self):
+        """Com as variaveis do PyInstaller herdadas, o Lumina novo procurava
+        o python313.dll na pasta da versao antiga (ja apagada) e nao abria."""
+        pasta = os.path.join(tempfile.gettempdir(), "_MEI412842")
+        sistema = os.path.join(tempfile.gettempdir(), "System32")
+        ambiente = {
+            "_PYI_APPLICATION_HOME_DIR": pasta, "_PYI_ARCHIVE_FILE": "C:/x/Lumina.exe",
+            "_PYI_PARENT_PROCESS_LEVEL": "1", "_MEIPASS2": pasta,
+            "TCL_LIBRARY": os.path.join(pasta, "_tcl_data"),
+            "TK_LIBRARY": os.path.join(pasta, "_tk_data"),
+            "Path": os.pathsep.join([pasta, sistema, os.path.join(pasta, "x")]),
+            "APPDATA": "C:/Users/x/AppData/Roaming",
+        }
+        antes = getattr(sys, "_MEIPASS", None)
+        sys._MEIPASS = pasta
+        try:
+            limpo = at.ambiente_para_reabrir(ambiente)
+        finally:
+            if antes is None:
+                del sys._MEIPASS
+            else:
+                sys._MEIPASS = antes
+        self.assertEqual(limpo["PYINSTALLER_RESET_ENVIRONMENT"], "1")
+        self.assertFalse([nome for nome in limpo if nome.startswith(("_PYI_", "_MEI"))])
+        self.assertNotIn("TCL_LIBRARY", limpo)
+        self.assertNotIn("TK_LIBRARY", limpo)
+        self.assertEqual(limpo["Path"], sistema)
+        # O resto do ambiente segue como estava (e o original nao e mexido).
+        self.assertEqual(limpo["APPDATA"], ambiente["APPDATA"])
+        self.assertIn("_MEIPASS2", ambiente)
+
     def test_aplicar_recusa_fora_do_executavel(self):
         if getattr(sys, "frozen", False):
             self.skipTest("so faz sentido rodando do codigo-fonte")

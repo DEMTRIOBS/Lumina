@@ -911,6 +911,150 @@ body.folhas .livro pre { touch-action: pan-x; }
 .aviso-flutuante button { flex: none; font-weight: 700; color: inherit; text-decoration: underline; text-underline-offset: 3px; min-height: 32px; }
 @keyframes subir { from { opacity: 0; transform: translate(-50%, 10px); } }
 
+/* ------------------------------------------------- SEM O COMPUTADOR */
+.botao.largo { display: block; width: 100%; }
+.dica { margin: 0 0 12px; font-size: 13.5px; line-height: 1.45; color: var(--suave); }
+.grupo .progresso { margin: 0 0 12px; }
+
+/* Selo na capa do livro que esta guardado no celular. */
+.capa .baixado {
+  position: absolute; top: 6px; left: 6px; width: 22px; height: 22px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .62); color: #fff;
+}
+.capa .baixado svg { width: 13px; height: 13px; stroke-width: 2.6; }
+
+.faixa-fora {
+  display: grid; grid-template-columns: 24px 1fr; gap: 4px 12px; align-items: start;
+  margin: 6px 0 18px; padding: 14px 16px; border-radius: 16px;
+  background: var(--superficie); border: 1px solid var(--borda);
+  border-left: 4px solid var(--a-laranja);
+  font-size: 13.5px; line-height: 1.45; color: var(--suave);
+}
+.faixa-fora svg { color: var(--a-laranja); }
+.faixa-fora strong { display: block; margin-bottom: 2px; font-size: 15px; color: var(--texto); }
+.faixa-fora .acoes { grid-column: 2; display: flex; gap: 20px; }
+.faixa-fora button { min-height: 40px; font-weight: 600; color: var(--destaque); }
+
+.resumo-baixados {
+  display: flex; align-items: center; gap: 12px; width: calc(100% - 32px); text-align: left;
+  margin: 28px 16px 0; padding: 12px 14px 12px 16px; border-radius: 14px;
+  background: var(--superficie); border: 1px solid var(--borda);
+  font-size: 13px; line-height: 1.4; color: var(--suave);
+}
+.resumo-baixados + .este-aparelho { margin-top: 12px; }
+.resumo-baixados > svg { width: 22px; height: 22px; stroke-width: 1.7; color: var(--destaque); }
+.resumo-baixados > svg.seta { width: 18px; height: 18px; color: var(--suave); }
+.resumo-baixados .dados { flex: 1; min-width: 0; }
+.resumo-baixados .dados span { display: block; }
+.resumo-baixados strong { display: block; font-size: 14.5px; font-weight: 600; color: var(--texto); }
+
+.lista-baixados { margin: 0 0 12px; }
+.lista-baixados:empty { display: none; }
+.lista-baixados .item { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--borda); }
+.lista-baixados .dados { flex: 1; min-width: 0; }
+.lista-baixados .dados strong {
+  display: block; font-size: 15px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lista-baixados .dados span { display: block; margin-top: 2px; font-size: 12.5px; color: var(--suave); }
+.lista-baixados .dados .progresso { margin: 8px 0 0; }
+.lista-baixados .icone { color: var(--suave); }
+.lista-baixados .cancelar { flex: none; min-height: 44px; padding: 0 6px; font-weight: 600; color: var(--destaque); }
+
+/* ------------------------------------------------------------- NOTAS */
+#btn-nota.ativo { color: var(--destaque); }
+#btn-nota.ativo svg { fill: currentColor; fill-opacity: .25; }
+.form-nota { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.cabeca-nota {
+  display: flex; align-items: center; gap: 4px; padding: 6px 12px 6px 6px;
+  border-bottom: 1px solid var(--borda);
+}
+.cabeca-nota h2 {
+  flex: 1; min-width: 0; font-size: 17px; font-weight: 700;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cabeca-nota .botao { min-height: 40px; padding: 0 18px; }
+.cabeca-nota .botao:disabled { opacity: .55; }
+.campo-nota {
+  flex: 1; min-height: 120px; width: 100%; margin: 0; padding: 16px 18px; border: 0; outline: 0;
+  resize: none; background: none; color: var(--texto);
+  font: 17px/1.55 var(--serifa);       /* 16px ou mais: abaixo disso o iOS da zoom ao focar */
+  -webkit-appearance: none; appearance: none;
+}
+.campo-nota::placeholder { color: var(--suave); opacity: 1; }
+.pe-nota {
+  display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--borda);
+  padding: 8px 18px calc(var(--base-segura) + 8px);
+}
+.pe-nota .dica { flex: 1; margin: 0; font-size: 12.5px; }
+.perigo { flex: none; min-height: 44px; font-weight: 600; color: #D8453B; }
+:root[data-tema="escuro"] .perigo, :root[data-tema="noturno"] .perigo { color: #F0766C; }
+
+/* ----------------------------------------------------------- REVISAO */
+.pilula-revisao {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 34px;
+  padding: 0 6px 0 10px; border-radius: 999px; position: relative;
+  background: var(--superficie); border: 1px solid var(--borda);
+  font-size: 13.5px; font-weight: 600; color: var(--texto);
+}
+.pilula-revisao::after { content: ""; position: absolute; inset: -5px 0; }
+.pilula-revisao svg { width: 17px; height: 17px; color: var(--destaque); }
+.pilula-revisao b {
+  min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--destaque); color: var(--sobre-destaque);
+  font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+
+.tela-revisao { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+.tela-revisao[hidden] { display: none; }
+.topo-revisao {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 4px;
+  padding: calc(var(--topo-seguro) + 6px) max(16px, var(--dir-segura)) 6px max(6px, var(--esq-segura));
+  background: var(--fundo);
+}
+.topo-revisao h1 { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.corpo-revisao {
+  flex: 1; width: 100%; max-width: 40rem; margin: 0 auto;
+  padding: 8px max(16px, var(--dir-segura)) 16px max(16px, var(--esq-segura));
+}
+.cartao-revisao {
+  padding: 18px 18px 20px; border-radius: 18px; background: var(--superficie);
+  border: 1px solid var(--borda); box-shadow: var(--sombra);
+}
+.rev-origem { margin-bottom: 12px; font-size: 12.5px; font-weight: 600; color: var(--suave); overflow-wrap: anywhere; }
+.rev-origem:empty { display: none; }
+.rev-frente, .rev-verso { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rev-frente { font: 18px/1.55 var(--serifa); color: var(--texto); }
+.rev-verso-caixa { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--borda); animation: surgir .2s ease; }
+.rev-rotulo {
+  display: block; margin-bottom: 6px; font-size: 11px; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--destaque);
+}
+.rev-verso { font: 16px/1.55 var(--serifa); color: var(--texto); }
+.rev-verso.vazio { font-family: var(--ui); font-size: 14.5px; font-style: italic; color: var(--suave); }
+.acoes-revisao {
+  position: sticky; bottom: 0; width: 100%; max-width: 40rem; margin: 0 auto;
+  padding: 12px max(16px, var(--dir-segura)) calc(var(--base-segura) + 10px) max(16px, var(--esq-segura));
+  background: var(--fundo);
+}
+.rev-notas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.rev-notas button {
+  min-height: 52px; border-radius: 12px; font-size: 14.5px; font-weight: 700; color: #0A0F1C;
+}
+.rev-notas button:active { filter: brightness(.9); }
+.rev-notas button:disabled { opacity: .5; }
+/* As mesmas cores dos botoes da revisao no computador (ui/revisao.py). */
+.rev-notas .n-errei { background: #E5534B; }
+.rev-notas .n-dificil { background: #D4A72C; }
+.rev-notas .n-bom { background: #3FB950; }
+.rev-notas .n-facil { background: #3FD3F2; }
+.rev-abrir {
+  display: block; width: 100%; min-height: 44px; margin-top: 4px;
+  font-size: 14px; font-weight: 600; color: var(--destaque);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

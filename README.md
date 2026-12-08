@@ -4,6 +4,8 @@
 
 Transforma PDF e EPUB em um livro de verdade para ler em tela dividida.
 
+**Português** · [English](README.en.md)
+
 [![CI](https://github.com/DEMTRIOBS/Lumina/actions/workflows/ci.yml/badge.svg)](https://github.com/DEMTRIOBS/Lumina/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/DEMTRIOBS/Lumina?label=download)](https://github.com/DEMTRIOBS/Lumina/releases/latest)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0B1024)
@@ -18,6 +20,10 @@ e remonta o texto como um livro: parágrafos reconstruídos, hifenização
 desfeita, cabeçalho e rodapé removidos, **texto justificado** e tipografia sob
 seu controle — numa coluna que se ajusta a meia tela, ao lado do editor, do
 navegador ou da aula.
+
+<div align="center">
+<img src="docs/demo.gif" alt="Demonstração do Lumina: estante, leitura, temas, código, meia tela e celular" width="820">
+</div>
 
 ## Destaques
 
@@ -359,6 +365,10 @@ progresso) e ver só os de uma pasta. O leitor é feito para o toque:
 - **grifos**: selecione um trecho e escolha a cor; toque num grifo para trocar
   a cor ou apagar. Os grifos e as notas feitos no computador aparecem aqui, e
   os feitos no celular aparecem no computador (e na revisão);
+- **notas**: o lápis no rodapé abre a nota da página, para escrever, editar
+  ou apagar; ela aparece na hora no computador;
+- **revisão**: o botão **Revisar** da estante mostra quantos cartões vencem
+  hoje e abre a revisão espaçada, com o mesmo agendamento do computador;
 - **ouvir** (fones): o celular lê em voz alta com a voz do próprio aparelho,
   destaca o parágrafo que está lendo e segue pelas páginas. A velocidade
   vai de 0,8× a 2×. A voz depende do celular — se ele não tiver voz em português
@@ -373,9 +383,10 @@ progresso) e ver só os de uma pasta. O leitor é feito para o toque:
 - um toque no meio da tela esconde ou mostra os controles; ao rolar, eles
   somem sozinhos.
 
-O navegador do celular não deixa uma página aberta pelo Wi‑Fi de casa impedir
-a tela de apagar. Para leituras longas (ou para ouvir o livro), aumente o
-tempo de bloqueio de tela nos ajustes do aparelho.
+Pelo endereço da internet (abaixo), "Aa" tem a opção **Manter a tela
+acesa durante a leitura**. Pelo Wi‑Fi de casa o navegador do celular não deixa uma página
+impedir a tela de apagar: para leituras longas (ou para ouvir o livro),
+aumente o tempo de bloqueio de tela nos ajustes do aparelho.
 
 **A posição é a mesma nos dois lados**: a página em que você parou no celular
 é a que o computador abre, e vice-versa. O tempo lido no celular também entra
@@ -402,7 +413,8 @@ tiver sido lembrada no computador.
   "Desconectar este aparelho".
 - Quem insiste sem chave é barrado por alguns minutos.
 - O celular não consegue mexer nos arquivos nem na estante: só lê os livros
-  e grava a posição de leitura, os marcadores e os grifos.
+  e grava a posição de leitura, os marcadores, os grifos, as notas e as
+  respostas da revisão.
 - Use em redes de confiança (a de casa). A conversa entre os aparelhos não é
   cifrada (HTTP), como em qualquer serviço local desse tipo.
 
@@ -418,10 +430,45 @@ ou em outro Wi‑Fi. O computador precisa ficar ligado, com o Lumina aberto.
   passa pelos servidores dela.
 - **O endereço muda toda vez que você liga**, e os aparelhos pareados pela
   internet precisam ler o QR code de novo. Por isso o acesso pela internet
-  não volta sozinho quando o Lumina é reaberto.
+  não volta sozinho quando o Lumina é reaberto: a janela mostra um aviso com
+  **Ligar agora**, que abre o QR code novo.
 - Na primeira vez o Lumina baixa o programa de túnel da Cloudflare (55 MB),
   da página oficial, e só o aceita se o arquivo conferir com o publicado.
-- Desligue quando não for ler fora de casa.
+- Desligue quando não for ler fora de casa. Se esquecer, o endereço
+  temporário desliga sozinho depois de 8 horas sem nenhum acesso de fora, e o
+  ícone de celular da estante fica aceso enquanto a internet estiver ligada.
+
+**Endereço fixo (opcional).** Com uma conta gratuita na Cloudflare e um
+domínio cadastrado nela, o endereço deixa de mudar: o celular é pareado uma
+vez e o atalho da tela inicial funciona sempre.
+
+1. No painel da Cloudflare, abra **Zero Trust › Networks › Tunnels** e crie
+   um túnel.
+2. Em **Public hostname**, escolha o endereço (por exemplo
+   `ler.seudominio.com`) e aponte para o serviço HTTP `localhost:8765`.
+3. No Lumina, em **Ler no celular › Usar um endereço fixo…**, cole o endereço
+   e a chave do túnel (o texto comprido que começa com `eyJ`). A chave fica
+   cifrada neste computador.
+
+Com endereço fixo, o acesso pela internet volta ligado quando o Lumina abre
+e não desliga sozinho.
+
+### Ler sem o computador (livros baixados)
+
+Pelo endereço da internet, "Aa" tem **Baixar este livro**: o livro fica guardado no próprio celular e abre mesmo com o computador
+desligado ou fora de alcance.
+
+- A posição, os marcadores, os grifos e as notas feitos assim ficam numa
+  fila e são enviados sozinhos quando o computador volta.
+- A estante do celular ganha a linha **Ler sem o computador**, com o tamanho
+  de cada livro e a opção de remover um ou todos. O limite é de 1 GB.
+- Remover o aparelho no computador ou tocar em "Desconectar este aparelho"
+  apaga os livros baixados.
+- Busca no livro e revisão precisam do computador ligado.
+- Os livros baixados ficam presos ao endereço em que foram baixados. Como o
+  endereço temporário muda toda vez, isso funciona bem de verdade com o
+  **endereço fixo**. Pelo Wi‑Fi de casa (http) o navegador não permite
+  baixar.
 
 Não abriu? Confira se os dois estão no mesmo Wi‑Fi (e não na rede de
 convidados), se a rede do computador está marcada como **Privada** no Windows

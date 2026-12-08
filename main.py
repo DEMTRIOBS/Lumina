@@ -199,8 +199,10 @@ class App(ctk.CTk, _MixinDnD):
 
     def _religar_celular(self):
         try:
-            from ui.celular import ligar_se_estava_ligado
-            ligar_se_estava_ligado()
+            from ui import celular
+            celular.ligar_se_estava_ligado()
+            if celular.internet_ficou_para_tras():
+                celular.faixa_da_internet(self)
         except Exception as erro:
             print(f"[App] Leitor de celular nao religou: {erro}")
         # Atualizacao: alguns segundos depois de abrir, para a consulta de

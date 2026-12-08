@@ -1,5 +1,53 @@
 # Changelog
 
+## 2.7 — 2026-12-08
+
+### Ler no celular
+- **Ler sem o computador:** em "Aa", "Baixar este livro" guarda o
+  livro no próprio celular. Ele abre com o computador desligado, e
+  a posição, os marcadores, os grifos e as notas feitos assim são enviados
+  quando o computador volta. Limite de 1 GB; remover o aparelho ou
+  desconectar apaga tudo. Funciona pelo endereço da internet (https), de
+  preferência o endereço fixo.
+- **Revisão no celular:** o botão "Revisar" da estante mostra quantos
+  cartões vencem hoje e abre a revisão, com o mesmo agendamento do
+  computador.
+- **Notas pelo celular:** escrever, editar e apagar a nota da página; ela
+  aparece na hora no computador.
+- **Manter a tela acesa durante a leitura:** opção nova em "Aa" (pelo endereço da internet).
+- **Aviso ao abrir o Lumina:** se o acesso pela internet estava ligado
+  quando o programa fechou, a janela mostra "o celular não alcança o Lumina
+  fora de casa" com o botão "Ligar agora", que já abre o QR code novo.
+- **Endereço fixo (opcional):** quem tem conta na Cloudflare e um domínio
+  pode informar o próprio túnel em "Usar um endereço fixo…". O endereço deixa
+  de mudar: o celular é pareado uma vez, o atalho da tela inicial funciona
+  sempre e o acesso pela internet volta ligado quando o Lumina abre.
+- O ícone de celular da estante fica aceso enquanto a biblioteca está
+  alcançável pela internet.
+- Endereço temporário esquecido ligado desliga sozinho depois de 8 horas sem
+  nenhum acesso de fora.
+
+### Leitura
+- **Livros digitalizados:** os títulos de seção aparecem completos
+  ("3.4 Conclusão" em vez de só "3.4"), conferidos com o sumário impresso
+  do próprio livro; gráficos e tabelas aparecem inteiros, com a legenda
+  embaixo, em vez de uma fila de números soltos.
+- **Sumário e índice impressos:** cada item fica na sua linha, com o número
+  da página.
+- **Referências bibliográficas:** cada obra fica no seu parágrafo.
+- **Poemas e letras de música** em itálico mantêm a quebra de cada verso.
+- Título de capítulo numerado ("1. O texto e a página") em letra grande
+  volta a ser título, e não item de lista.
+
+### Outros
+- Página do projeto em inglês (`README.en.md`) e demonstração animada.
+
+### Correções
+- **Atualização automática:** depois de atualizar, o Lumina novo às vezes não
+  abria ("Failed to load Python DLL"). Ele herdava a pasta temporária da
+  versão antiga, já apagada. Quem está numa versão até a 2.6.1 ainda pode ver
+  o erro uma última vez ao atualizar: basta abrir o Lumina de novo.
+
 ## 2.6.1 — 2026-12-08
 
 ### Ler no celular

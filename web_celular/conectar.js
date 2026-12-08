@@ -13,6 +13,20 @@
   var RE_CONVITE = /^https?:\/\/[^\/\s?#]+\/\?c=[\w-]{16,64}$/;
   var CHAVE_ENDERECO = "lumina_endereco";
   var modo = document.body.getAttribute("data-modo") || "recusado";
+  var motivo = document.body.getAttribute("data-motivo") || "";
+
+  /* Livros baixados para ler sem o computador (app.js). Aparelho que perdeu
+     o acesso -- removido no computador ou bloqueado -- perde tambem o que
+     tinha guardado: os livros, e o que esperava para ser enviado. */
+  function ehGuardado(nome) {
+    return nome.indexOf("lumina-livros") === 0 || nome.indexOf("lumina-casca") === 0;
+  }
+  if (window.caches && (motivo === "removido" || motivo === "reuso")) {
+    caches.keys().then(function (nomes) {
+      nomes.filter(ehGuardado).forEach(function (nome) { caches.delete(nome); });
+    }).catch(function () { /* nada guardado */ });
+    try { localStorage.removeItem("lumina.posicoes"); } catch (erro) { /* sem armazenamento */ }
+  }
 
   function $(id) { return document.getElementById(id); }
 
@@ -122,7 +136,13 @@
     if (document.hidden) pararCamera();
   });
 
+  $("baixados").addEventListener("click", function () { location.href = "/"; });
   if (modo === "fora") {
+    // Ha livros baixados neste celular: da para ler sem o computador.
+    if (window.caches) {
+      caches.has("lumina-casca-v1").then(function (tem) { $("baixados").hidden = !tem; })
+        .catch(function () { /* sem livros guardados */ });
+    }
     tentarEnderecoNovo();
     // O computador pode so ter demorado: quando a rede voltar, tenta de novo.
     window.addEventListener("online", function () { location.reload(); });
