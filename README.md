@@ -131,6 +131,18 @@ Os testes geram PDFs mínimos em memória que reproduzem problemas reais de
 livros (linhas soltas, fundos brancos atrás do texto, numeração de código,
 marca d'água × figuras) e rodam a cada push no GitHub Actions.
 
+Para conferir o motor em livros de verdade (um arquivo, uma pasta ou a
+estante inteira, aberta só para leitura):
+
+```powershell
+python tools/verificar_motor.py pasta_de_livros --json depois.json
+python tools/verificar_motor.py --comparar antes.json depois.json
+```
+
+Ele conta, por livro, os sinais de texto estragado (frase cortada, número
+solto, título perdido, página que perdeu texto…) e acusa o que piorou entre
+duas versões do motor.
+
 ---
 
 ## Feito para tela dividida

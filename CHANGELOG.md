@@ -1,5 +1,47 @@
 # Changelog
 
+## 2.8 — 2026-12-08
+
+### Leitura (motor de texto)
+Revisão geral de como o Lumina monta o texto dos livros. As regras são
+gerais (valem para qualquer livro importado, não para um título específico)
+e foram conferidas em 21 livros: os da estante e mais 12 obras livres de
+tipos variados (romances, poesia, livros técnicos, artigos científicos).
+- **Parágrafos inteiros:** frases que eram cortadas no meio (por linha
+  centralizada, mudança de página, fórmula ou símbolo) voltam a ser um
+  parágrafo só. Letra capitular não duplica mais a primeira palavra.
+- **Cabeçalho e número de folha:** o nome do capítulo repetido no alto das
+  páginas e o número da folha saem do texto, e só quando a sequência das
+  páginas comprova que são isso mesmo. Número que faz parte do texto ou da
+  saída de um programa não é mais apagado.
+- **Títulos:** "Capítulo 1" + nome viram um título só; título numerado não
+  vira mais item de lista; título grande de abertura em várias linhas fica
+  inteiro.
+- **Código:** listagens mantêm o recuo, sessões de terminal são reconhecidas
+  como código, código e texto não se misturam, e a numeração de linhas da
+  listagem não entra no código.
+- **Tabelas:** tabela sem grade, apertada ou que continua na página seguinte
+  aparece inteira, em vez de células soltas. O texto dela fica guardado junto
+  do recorte.
+- **Fórmulas, algoritmos e diagramas** que não dá para recompor aparecem como
+  imagem da região, sem embaralhar o texto ao redor. Palavras de dentro das
+  figuras não são mais descartadas.
+- **Figuras e legendas** voltam a andar juntas.
+- **Poesia em EPUB:** um verso por linha, número da estrofe separado.
+- **Índice remissivo:** uma entrada por linha.
+- **Endereços de internet** compostos com espaços voltam a ser um link só;
+  verbetes de glossário não são mais cortados no meio; ícones de fonte
+  especial não viram caracteres estranhos; restos de hífen de fim de linha
+  somem.
+- **Livros escaneados:** palavras partidas entre blocos são unidas e tabelas
+  sob "Tabela N —" são reconhecidas.
+
+### Ferramenta de verificação
+- `tools/verificar_motor.py` passa o motor por livros de verdade (um arquivo,
+  uma pasta ou a estante inteira, só para leitura), conta os sinais de texto
+  estragado por livro — inclusive página que perdeu texto — e compara duas
+  versões do motor para garantir que nada piorou.
+
 ## 2.7 — 2026-12-08
 
 ### Ler no celular

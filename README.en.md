@@ -134,6 +134,18 @@ The tests generate minimal in-memory PDFs that reproduce real problems found
 in books (loose lines, white backgrounds behind the text, code line numbers,
 watermark × figures) and run on every push in GitHub Actions.
 
+To check the engine against real books (a file, a folder, or the whole
+library, opened read-only):
+
+```powershell
+python tools/verificar_motor.py folder_of_books --json after.json
+python tools/verificar_motor.py --comparar before.json after.json
+```
+
+It counts, per book, the signs of damaged text (sentence cut in half, stray
+number, lost heading, page that lost text…) and flags whatever got worse
+between two versions of the engine.
+
 ---
 
 ## Made for split screen
