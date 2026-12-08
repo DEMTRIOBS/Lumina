@@ -106,7 +106,10 @@ _ROTAS = [
 _ROTAS_DE_ESCRITA = ("marcador", "grifo")
 # Icones: o sistema do celular os busca SEM cookies ao criar o atalho da tela
 # inicial. Sao a marca do aplicativo, nada da biblioteca -- saem sem chave.
-_PUBLICOS = ("/icone-180.png", "/icone-192.png", "/icone-512.png", "/favicon.ico")
+# A pagina "conectar" (com o leitor de QR code) e o arquivo que a guarda no
+# celular tambem: sao o que aparece para quem AINDA nao tem chave.
+_PUBLICOS = ("/icone-180.png", "/icone-192.png", "/icone-512.png", "/favicon.ico",
+             "/conectar.html", "/conectar.js", "/sw.js")
 
 _RE_ESPACOS = re.compile(r"\s+")
 # Palavra partida no fim da linha do PDF ("exem-" / "plo"): sem juntar, a
@@ -118,6 +121,7 @@ _RE_HIFEN_DE_LINHA = re.compile(r"(?<=\w)[-‐­]\n(?=[a-zà-ÿ])")
 _ESTATICOS = {
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/conectar.js": ("conectar.js", "text/javascript; charset=utf-8"),
     "/icone-180.png": ("icone-180.png", "image/png"),
     "/icone-192.png": ("icone-192.png", "image/png"),
     "/icone-512.png": ("icone-512.png", "image/png"),
@@ -146,6 +150,10 @@ _RECUSAS = {
     "reuso": ("Aparelho bloqueado por segurança",
               "A chave deste aparelho apareceu em dois lugares, e o Lumina desconectou os "
               "dois. Se foi você, leia de novo o QR code no computador."),
+    # Guardada no celular e mostrada quando o computador nao responde.
+    "fora": ("O Lumina do computador não respondeu",
+             "O Lumina foi fechado ou o endereço mudou. Abra “Ler no celular” no "
+             "computador e leia o QR code de novo."),
     "barrado": ("Muitas tentativas",
                 "Este endereço fez tentativas demais sem autorização. Aguarde alguns "
                 "minutos e leia o QR code no Lumina do computador."),
@@ -163,7 +171,10 @@ class ErroServidor(Exception):
 
 class _Resposta:
     def __init__(self, corpo=b"", tipo="application/json; charset=utf-8", status=200,
-                 cache="no-store", etag=None):
+                 cache="no-store", etag=None, imagens_de_fora=False):
+        # A pagina "conectar" testa, com uma imagem, se o endereco novo do
+        # Lumina esta no ar: so ela pode buscar imagem em outro endereco.
+        self.imagens_de_fora = imagens_de_fora
         self.corpo = corpo
         self.tipo = tipo
         self.status = status
@@ -316,10 +327,7 @@ class _Manipulador(BaseHTTPRequestHandler):
                     resposta = _json({"erro": f"{titulo}. {texto}",
                                       "motivo": acesso.motivo}, status)
                 else:
-                    pagina = (_PAGINA_NEGADA.replace("__TITULO__", titulo)
-                              .replace("__TEXTO__", texto))
-                    resposta = _Resposta(pagina.encode("utf-8"),
-                                         "text/html; charset=utf-8", status)
+                    resposta = dono._pagina_conectar(acesso.motivo, status)
             else:
                 resposta = dono._rotear(metodo, caminho, consulta, corpo, acesso)
         except ErroServidor as erro:
@@ -366,7 +374,8 @@ class _Manipulador(BaseHTTPRequestHandler):
         if resposta.tipo.startswith("text/html"):
             # Texto de livro nunca vira codigo: sem script embutido nem de fora.
             self.send_header("Content-Security-Policy",
-                             "default-src 'self'; img-src 'self' data: blob:; "
+                             "default-src 'self'; img-src 'self' data: blob:"
+                             + (" https:; " if resposta.imagens_de_fora else "; ") +
                              "style-src 'self' 'unsafe-inline'; script-src 'self'; "
                              "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         if biscoito:
@@ -878,6 +887,12 @@ class ServidorCelular:
             if metodo != "POST":
                 raise ErroServidor(405, "Operação não permitida neste endereço.")
             return self._sair(acesso)
+        if caminho == "/conectar.html":
+            self._so_leitura(metodo)
+            return self._pagina_conectar("fora", 200)
+        if caminho == "/sw.js":
+            self._so_leitura(metodo)
+            return self._guardiao()
         if caminho in _ESTATICOS:
             self._so_leitura(metodo)
             return self._estatico(*_ESTATICOS[caminho])
@@ -934,6 +949,29 @@ class ServidorCelular:
         # no-cache = "pode guardar, mas confirme": atualizar o Lumina no
         # computador atualiza o leitor no celular sem limpar o navegador.
         return _Resposta(dados, tipo, cache="no-cache", etag=etag)
+
+    def _pagina_conectar(self, motivo, status):
+        """Pagina mostrada a quem nao entra: diz o motivo e traz o leitor de
+        QR code para parear de novo."""
+        titulo, texto = _RECUSAS.get(motivo, _RECUSAS["sem_chave"])
+        try:
+            from configuracoes import APP_VERSAO
+            dados, _etag = self._ler_estatico("conectar.html")
+            pagina = (dados.decode("utf-8").replace("__VERSAO__", APP_VERSAO)
+                      .replace("__MODO__", "fora" if motivo == "fora" else "recusado"))
+        except Exception:
+            pagina = _PAGINA_NEGADA               # instalacao sem o arquivo: o basico
+        pagina = pagina.replace("__TITULO__", titulo).replace("__TEXTO__", texto)
+        return _Resposta(pagina.encode("utf-8"), "text/html; charset=utf-8", status,
+                         imagens_de_fora=True)
+
+    def _guardiao(self):
+        """O arquivo que guarda a pagina "conectar" no celular (sw.js). A
+        versao vai dentro dele: Lumina atualizado, pagina guardada de novo."""
+        from configuracoes import APP_VERSAO
+        dados, _etag = self._ler_estatico("sw.js")
+        corpo = dados.decode("utf-8").replace("__VERSAO__", APP_VERSAO).encode("utf-8")
+        return _Resposta(corpo, "text/javascript; charset=utf-8", cache="no-cache")
 
     def _pagina_inicial(self, acesso):
         dados, _etag = self._ler_estatico("index.html")

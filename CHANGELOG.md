@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.6.1 — 2026-12-08
+
+### Ler no celular
+- **Página de conectar com leitor de QR code:** quando o Lumina do computador
+  não responde (foi fechado ou o endereço da internet mudou), o aplicativo do
+  celular mostra uma página própria com "Ler o QR code", no lugar do erro da
+  Cloudflare ou do navegador. A mesma página aparece para o aparelho que foi
+  removido ou ainda não foi pareado.
+- Ao ligar o acesso pela internet, o QR code do Wi-Fi sai da tela e dá lugar a
+  um aviso de espera até o QR code da internet ficar pronto.
+- O atalho da tela inicial lembra o endereço novo depois que o QR code é lido
+  e passa a levar direto para ele.
+
 ## 2.6 — 2026-12-08
 
 ### Recursos novos

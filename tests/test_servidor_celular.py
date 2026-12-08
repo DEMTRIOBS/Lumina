@@ -264,6 +264,50 @@ class ServidorCelularTestes(unittest.TestCase):
                                                   corpo={}, token=None)
         self.assertEqual(status, 403)
 
+    def test_quem_nao_entra_ve_a_pagina_de_conectar(self):
+        """Sem chave, a resposta e uma pagina com o leitor de QR code -- e os
+        arquivos dela saem sem chave (senao ela nao funcionaria)."""
+        from configuracoes import APP_VERSAO
+        status, cabecalhos, corpo = self.cliente.pedir("/", token=None)
+        html = corpo.decode("utf-8")
+        self.assertEqual(status, 403)
+        self.assertIn('data-modo="recusado"', html)
+        self.assertIn('id="ler"', html)
+        self.assertIn(f'src="/conectar.js?v={APP_VERSAO}"', html)
+        self.assertIn("Acesso não autorizado", html)
+        self.assertNotIn("__", html)
+        self.assertIn("script-src 'self'", cabecalhos["Content-Security-Policy"])
+        self.assertNotRegex(html, r"(src|href)=\"https?://")
+
+        status, cabecalhos, corpo = self.cliente.pedir("/conectar.js", token=None)
+        self.assertEqual(status, 200)
+        self.assertIn("javascript", cabecalhos["Content-Type"])
+        self.assertIn(b"BarcodeDetector", corpo)
+
+        # A copia que o celular guarda para quando o computador nao responder.
+        status, cabecalhos, corpo = self.cliente.pedir("/conectar.html", token=None)
+        html = corpo.decode("utf-8")
+        self.assertEqual(status, 200)
+        self.assertIn('data-modo="fora"', html)
+        self.assertIn("não respondeu", html)
+        self.assertNotIn("Livro de Teste", html)
+        # So ela pode testar, com uma imagem, o endereco novo do Lumina.
+        self.assertIn("img-src 'self' data: blob: https:;",
+                      cabecalhos["Content-Security-Policy"])
+        _status, cabecalhos, _corpo = self.cliente.pedir("/")
+        self.assertIn("img-src 'self' data: blob:;", cabecalhos["Content-Security-Policy"])
+
+        status, cabecalhos, corpo = self.cliente.pedir("/sw.js", token=None)
+        self.assertEqual(status, 200)
+        self.assertIn("javascript", cabecalhos["Content-Type"])
+        self.assertIn(f'var VERSAO = "{APP_VERSAO}";'.encode(), corpo)
+        self.assertNotIn(b"__VERSAO__", corpo)
+        # O guardiao so guarda a pagina de conectar: nada da biblioteca.
+        self.assertNotIn(b"/api/", corpo)
+        for caminho in ("/conectar.html", "/conectar.js", "/sw.js"):
+            self.assertIn(self.cliente.pedir(caminho, metodo="POST", corpo={}, token=None)[0],
+                          (403, 405), caminho)
+
     def test_chave_errada_e_403(self):
         for caminho in ("/api/estante?t=" + "x" * 22, "/?c=" + "x" * 24, "/?i=a.0.b",
                         "/?c=", "/?c=" + "x" * 500):

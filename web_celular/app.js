@@ -115,6 +115,11 @@
     var pedido = Object.assign({ credentials: "same-origin", cache: "no-store" }, opcoes || {});
     return fetch(caminho, pedido).then(function (resposta) {
       return resposta.json().catch(function () { return null; }).then(function (dados) {
+        if (resposta.status === 403 && dados && dados.motivo && dados.motivo !== "barrado") {
+          // Este aparelho perdeu o acesso (removido no computador ou
+          // bloqueado): a pagina "conectar" explica e le o QR code de novo.
+          location.reload();
+        }
         if (!resposta.ok) {
           throw new ErroApi((dados && dados.erro) || ("O Lumina respondeu com o erro " +
                             resposta.status + "."), resposta.status);
@@ -2523,6 +2528,11 @@
     refletirAjustes();
     limparEndereco();
     carregarAparelho();
+    // Guarda no celular a pagina "conectar", para aparecer no lugar do erro
+    // do navegador quando o computador nao responder (so por https).
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      navigator.serviceWorker.register("/sw.js").catch(function () { /* sem guarda */ });
+    }
     $("btn-sair-aparelho").addEventListener("click", sairDoAparelho);
 
     // ---- estante

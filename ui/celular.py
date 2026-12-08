@@ -337,6 +337,8 @@ class _JanelaCelular:
         self._assinatura_lista = None
         self._detalhes = []
         self._area_visivel = False
+        self._carregando = False             # endereco da internet sendo preparado
+        self._angulo = 0
         self._montar()
         self._refletir()
         C.ajustar_ao_conteudo(modal, self.corpo)
@@ -595,10 +597,21 @@ class _JanelaCelular:
         enderecos = self.servidor.enderecos()
         if self.rede not in enderecos:
             self.rede = self.servidor.url
-        self._montar_redes(enderecos if self.via == "rede" else [])
-        self._mostrar_convite()
+        carregando = estado in (modulo.BAIXANDO, modulo.LIGANDO)
+        self._montar_redes(enderecos if self.via == "rede" and not carregando else [])
+        if carregando:
+            # A pessoa pediu o endereco da internet: o QR do Wi-Fi sai da tela
+            # ate o novo ficar pronto. Deixa-lo ali faz parecer que e para
+            # ler aquele mesmo -- e ele nao abre fora de casa.
+            self._mostrar_carregando()
+        else:
+            self._carregando = False
+            self._mostrar_convite()
         self._montar_lista()
-        if self.via == "internet":
+        if carregando:
+            dica = ("Aguarde o código novo aparecer antes de apontar a câmera: o do Wi-Fi "
+                    "de casa não funciona fora dela.")
+        elif self.via == "internet":
             dica = ("Aponte a câmera do celular para o código, de qualquer rede. No "
                     "navegador do celular, “Adicionar à tela inicial” abre o Lumina como "
                     "um aplicativo.")
@@ -613,6 +626,54 @@ class _JanelaCelular:
         if self.via == "internet" and self.tunel.url:
             return self.tunel.url
         return self.rede or self.servidor.url
+
+    def _mostrar_carregando(self):
+        """Troca o QR por um aviso de espera enquanto o endereco da internet
+        e preparado."""
+        self.convite = None
+        self.campo.configure(state="normal")
+        self.campo.delete(0, "end")
+        self.campo.insert(0, "Preparando o endereço da internet…")
+        self.campo.configure(state="readonly")
+        self.rotulo_qr.configure(text="O QR code da internet aparece aqui quando o "
+                                      "endereço estiver pronto.")
+        if not self._carregando:
+            self._carregando = True
+            self._girar()
+        else:
+            self._desenhar_espera()
+
+    def _desenhar_espera(self):
+        from services import tunel as modulo
+        tela, lado = self.tela_qr, self.lado_qr
+        tela.delete("all")
+        tela.create_rectangle(0, 0, lado, lado, fill=T.superficie_alt, outline="")
+        raio = lado * 0.16
+        cx, cy = lado / 2, lado * 0.40
+        espessura = max(3, int(lado * 0.03))
+        tela.create_oval(cx - raio, cy - raio, cx + raio, cy + raio,
+                         outline=T.borda, width=espessura)
+        tela.create_arc(cx - raio, cy - raio, cx + raio, cy + raio, start=self._angulo,
+                        extent=100, style="arc", outline=T.destaque, width=espessura)
+        if self.tunel.estado == modulo.BAIXANDO:
+            texto = f"Baixando o programa auxiliar… {int(self.tunel.progresso * 100)}%"
+        else:
+            texto = "Gerando o QR code da internet…"
+        tela.create_text(cx, lado * 0.70, text=texto, fill=T.texto, width=lado - 24,
+                         justify="center", font=(FONTE_UI, 11, "bold"))
+        tela.create_text(cx, lado * 0.86, text="leva até meio minuto", fill=T.texto_suave,
+                         width=lado - 24, justify="center", font=(FONTE_UI, 10))
+
+    def _girar(self):
+        """Anima a espera enquanto o endereco nao fica pronto."""
+        if not self._carregando or not C._existe(self.modal):
+            return
+        self._angulo = (self._angulo - 24) % 360
+        try:
+            self._desenhar_espera()
+        except Exception:
+            pass
+        self.modal.after(80, self._girar)
 
     def _mostrar_convite(self):
         """Garante na tela um convite que ainda vale, para o endereco escolhido."""
@@ -703,7 +764,7 @@ class _JanelaCelular:
                 C.ajustar_ao_conteudo(self.modal, self.corpo)
             else:
                 self.rotulo_estado.configure(text=texto_do_estado(self.servidor.estado()))
-                if self.servidor.ativo:
+                if self.servidor.ativo and not self._carregando:
                     self._mostrar_convite()          # convite vencido ou usado: QR novo
                     self._montar_lista()
         except Exception:
