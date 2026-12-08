@@ -34,6 +34,12 @@ MINIMO_SEGUNDOS_DIA = 60
 
 _CHAVE_AUTO = "revisao_auto_grifos"      # '1' cria cartao para grifo novo
 _CHAVE_MARCO = "revisao_ultimo_grifo"    # maior id_grifo ja sincronizado
+_CHAVE_META = "meta_minutos_dia"         # 0 = sem meta
+_CHAVE_META_AVISADA = "meta_avisada_em"  # dia em que o aviso ja apareceu
+
+# Opcoes oferecidas na interface (minutos por dia; 0 desliga).
+METAS_DIARIAS = (0, 10, 20, 30, 45, 60)
+META_MAXIMA = 600
 
 
 def _hoje(hoje=None) -> _dt.date:
@@ -323,6 +329,67 @@ def registrar_leitura(id_livro: str, segundos: int = 0, paginas: int = 0,
     BancoBiblioteca().registrar_leitura_diaria(id_livro, segundos, paginas, data)
 
 
+# ---------------------------------------------------------------- meta diaria
+# Habito se forma com um alvo pequeno e visivel: "20 minutos por dia" e mais
+# facil de cumprir (e de retomar) do que "ler mais". A meta e so tempo de
+# leitura; quem nao quer, deixa em 0 e nada aparece.
+def _normalizar_meta(valor) -> int:
+    try:
+        return max(0, min(META_MAXIMA, int(float(valor))))
+    except (TypeError, ValueError):
+        return 0
+
+
+def meta_diaria() -> int:
+    """Minutos de leitura por dia (0 = sem meta)."""
+    with conexao() as conn:
+        return _normalizar_meta(_ler_config(conn, _CHAVE_META, "0"))
+
+
+def definir_meta_diaria(minutos) -> int:
+    minutos = _normalizar_meta(minutos)
+    with conexao() as conn:
+        _gravar_config(conn, _CHAVE_META, minutos)
+        # Meta nova: o aviso de "cumprida" pode aparecer de novo hoje.
+        _gravar_config(conn, _CHAVE_META_AVISADA, "")
+    return minutos
+
+
+def segundos_lidos_no_dia(hoje=None) -> int:
+    with conexao() as conn:
+        linha = conn.execute("SELECT SUM(segundos) AS s FROM leitura_diaria WHERE data = ?",
+                             (_hoje(hoje).isoformat(),)).fetchone()
+    return int((linha["s"] if linha else 0) or 0)
+
+
+def meta_cumprida(meta_minutos, segundos) -> bool:
+    return bool(meta_minutos) and (segundos or 0) >= meta_minutos * 60
+
+
+def conferir_meta(segundos_em_aberto=0, hoje=None) -> Optional[int]:
+    """Devolve a meta (em minutos) na PRIMEIRA vez do dia em que ela e
+    atingida; None nas demais. `segundos_em_aberto` e o tempo da sessao atual
+    que ainda nao foi gravado no diario (o leitor so grava ao fechar o livro).
+    """
+    dia = _hoje(hoje).isoformat()
+    with conexao() as conn:
+        meta = _normalizar_meta(_ler_config(conn, _CHAVE_META, "0"))
+        if not meta or _ler_config(conn, _CHAVE_META_AVISADA, "") == dia:
+            return None
+        linha = conn.execute("SELECT SUM(segundos) AS s FROM leitura_diaria WHERE data = ?",
+                             (dia,)).fetchone()
+        lidos = int((linha["s"] if linha else 0) or 0) + max(0, int(segundos_em_aberto or 0))
+        if not meta_cumprida(meta, lidos):
+            return None
+        _gravar_config(conn, _CHAVE_META_AVISADA, dia)
+    return meta
+
+
+def dias_com_meta(dias, meta_minutos) -> int:
+    """Quantos dos `dias` (DiaLeitura) atingiram a meta."""
+    return sum(1 for dia in dias if meta_cumprida(meta_minutos, dia.segundos))
+
+
 @dataclass
 class DiaLeitura:
     data: str          # 'AAAA-MM-DD'
@@ -349,6 +416,8 @@ class Estatisticas:
     por_livro: List[LeituraLivro] = field(default_factory=list)   # na janela, mais tempo primeiro
     paginas_por_hora: Optional[float] = None  # na janela; None sem tempo suficiente
     cartoes_pendentes: int = 0
+    meta_minutos: int = 0                   # meta diaria (0 = sem meta)
+    segundos_hoje: int = 0
 
 
 def _conta(segundos, paginas) -> bool:
@@ -404,6 +473,11 @@ def estatisticas(dias: int = 30, hoje=None) -> Estatisticas:
 
     mapa = {linha["data"]: (int(linha["s"] or 0), int(linha["p"] or 0)) for linha in por_dia}
     resultado = Estatisticas(cartoes_pendentes=pendentes)
+    try:
+        resultado.meta_minutos = meta_diaria()
+    except sqlite3.Error:
+        resultado.meta_minutos = 0
+    resultado.segundos_hoje = mapa.get(hoje.isoformat(), (0, 0))[0]
     for i in range(dias):
         data = (inicio + _dt.timedelta(days=i)).isoformat()
         s, p = mapa.get(data, (0, 0))

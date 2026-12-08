@@ -16,16 +16,18 @@ RAIZ = os.path.abspath(globals().get("SPECPATH") or os.getcwd())
 # executavel abre e morre com FileNotFoundError no primeiro widget.
 dados = collect_data_files("customtkinter")
 
-for nome in ("minha_logo.svg", "minha_logo.png", "app.ico"):
-    caminho = os.path.join(RAIZ, nome)
-    if os.path.exists(caminho):
-        dados.append((caminho, "."))
+caminho = os.path.join(RAIZ, "app.ico")
+if os.path.exists(caminho):
+    dados.append((caminho, "."))
 
 # Arte da marca (arte/lumina.png, arte/simbolo.png): splash, icone e "Sobre".
 for nome in ("lumina.png", "simbolo.png"):
     caminho = os.path.join(RAIZ, "arte", nome)
     if os.path.exists(caminho):
         dados.append((caminho, "arte"))
+
+# Leitor web do "Ler no celular": o servidor entrega estes arquivos do disco.
+dados.append((os.path.join(RAIZ, "web_celular"), "web_celular"))
 
 a = Analysis(
     ["main.py"],

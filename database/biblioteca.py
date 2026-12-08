@@ -192,14 +192,15 @@ class BancoBiblioteca:
                          (max(0, int(offset or 0)), id_livro))
 
     def listar_grifos_para_exportar(self, id_livro):
-        """(pagina, trecho, criado_em) de todos os grifos, em ordem de leitura."""
+        """(pagina, trecho, criado_em, cor) de todos os grifos, em ordem de leitura."""
         with conexao() as conn:
             linhas = conn.execute("""
-                SELECT pagina, trecho, criado_em FROM grifos
+                SELECT pagina, trecho, criado_em, cor FROM grifos
                  WHERE id_livro = ? AND inicio_char IS NOT NULL AND trecho <> ''
               ORDER BY pagina, inicio_char
             """, (id_livro,)).fetchall()
-        return [(l["pagina"], l["trecho"], l["criado_em"] or "") for l in linhas]
+        return [(l["pagina"], l["trecho"], l["criado_em"] or "", l["cor"] or "padrao")
+                for l in linhas]
 
     def atualizar_metadados(self, id_livro, titulo, autor, total_paginas, capa=None):
         with conexao() as conn:
@@ -423,19 +424,49 @@ class BancoBiblioteca:
         """
         with conexao() as conn:
             linhas = conn.execute("""
-                SELECT id_grifo, inicio_char, fim_char, trecho FROM grifos
+                SELECT id_grifo, inicio_char, fim_char, trecho, cor FROM grifos
                  WHERE id_livro = ? AND pagina = ? AND inicio_char IS NOT NULL
               ORDER BY inicio_char
             """, (id_livro, int(pagina))).fetchall()
         return [dict(linha) for linha in linhas]
 
-    def adicionar_grifo(self, id_livro, pagina, inicio_char, fim_char, trecho=""):
+    # Texto guardado com o grifo (exportacao e frente do cartao de revisao).
+    # Eram 400 caracteres: um paragrafo grifado saia cortado no meio da
+    # palavra, sem aviso. Uma pagina inteira cabe com folga em 8000.
+    LIMITE_TRECHO = 8000
+
+    def adicionar_grifo(self, id_livro, pagina, inicio_char, fim_char, trecho="",
+                        cor="padrao"):
         with conexao() as conn:
-            conn.execute("""
-                INSERT INTO grifos (id_livro, pagina, inicio_char, fim_char, trecho, criado_em)
-                VALUES (?, ?, ?, ?, ?, ?)
+            cursor = conn.execute("""
+                INSERT INTO grifos (id_livro, pagina, inicio_char, fim_char, trecho, cor,
+                                    criado_em)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
             """, (id_livro, int(pagina), int(inicio_char), int(fim_char),
-                  trecho[:400], time.strftime("%Y-%m-%d %H:%M:%S")))
+                  trecho[:self.LIMITE_TRECHO], cor or "padrao",
+                  time.strftime("%Y-%m-%d %H:%M:%S")))
+            return cursor.lastrowid
+
+    def atualizar_grifo(self, id_grifo, inicio_char, fim_char, trecho):
+        """Encolhe/estica um grifo SEM recria-lo: apagar e inserir de novo
+        trocava o id e levava junto (ON DELETE CASCADE) o cartao de revisao
+        e todo o historico de acertos dele."""
+        with conexao() as conn:
+            conn.execute("UPDATE grifos SET inicio_char = ?, fim_char = ?, trecho = ? "
+                         "WHERE id_grifo = ?",
+                         (int(inicio_char), int(fim_char),
+                          (trecho or "")[:self.LIMITE_TRECHO], int(id_grifo)))
+
+    def remover_grifo_por_id(self, id_grifo):
+        with conexao() as conn:
+            conn.execute("DELETE FROM grifos WHERE id_grifo = ?", (int(id_grifo),))
+
+    def definir_cor_grifo(self, id_grifo, cor):
+        """Troca a cor sem recriar o grifo: o cartao de revisao ligado a ele
+        (e o historico de acertos) continua."""
+        with conexao() as conn:
+            conn.execute("UPDATE grifos SET cor = ? WHERE id_grifo = ?",
+                         (cor or "padrao", int(id_grifo)))
 
     def remover_grifos_no_intervalo(self, id_livro, pagina, inicio_char, fim_char) -> int:
         """Remove todo grifo que se sobreponha ao intervalo selecionado."""

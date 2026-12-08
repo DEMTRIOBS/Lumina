@@ -41,9 +41,8 @@ import threading
 import time
 import zipfile
 
-import requests
-
 from core.paths import user_path
+from core.rede import requests
 
 # ------------------------------------------------------------------ DESCOBERTA
 # Portas padrao dos servidores locais mais comuns. A ordem nao importa: todos

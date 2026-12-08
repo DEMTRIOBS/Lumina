@@ -28,6 +28,10 @@ def _capitulo_por_pagina(sumario):
     return capitulo
 
 
+# Grifo na cor do tema sai sem marca; as outras cores levam a sua.
+_MARCA_COR = {"verde": "🟢", "azul": "🔵", "laranja": "🟠"}
+
+
 def _citar(texto):
     linhas = " ".join((texto or "").split())
     return "> " + linhas
@@ -37,7 +41,7 @@ def gerar_markdown(livro, grifos, notas, marcadores, sumario=None):
     """Monta o documento.
 
     livro: dict com titulo/autor/total_paginas
-    grifos: [(pagina, trecho, criado_em)]
+    grifos: [(pagina, trecho, criado_em[, cor])]
     notas: [(pagina, texto)]
     marcadores: [(pagina, rotulo)]
     sumario: get_toc() do PyMuPDF, para agrupar por capitulo
@@ -59,8 +63,21 @@ def gerar_markdown(livro, grifos, notas, marcadores, sumario=None):
     # Grifos e notas lado a lado, pagina por pagina: a nota da pagina
     # costuma comentar justamente o que foi grifado nela.
     por_pagina = {}
-    for pagina, trecho, _ in grifos:
-        por_pagina.setdefault(int(pagina), {"grifos": [], "nota": ""})["grifos"].append(trecho)
+    cores_usadas = set()
+    for pagina, trecho, *resto in grifos:
+        # 4o campo (opcional): a cor do grifo. Vira uma marca no começo da
+        # citação -- quem separa "definição" de "dúvida" por cor não perde
+        # isso ao levar os grifos para outro lugar.
+        cor = resto[1] if len(resto) > 1 else ""
+        marca = _MARCA_COR.get(cor, "")
+        if marca:
+            cores_usadas.add(cor)
+        por_pagina.setdefault(int(pagina), {"grifos": [], "nota": ""})["grifos"].append(
+            (marca + " " if marca else "") + " ".join((trecho or "").split()))
+    if cores_usadas:
+        saida.append("Cores: " + " · ".join(
+            f"{_MARCA_COR[cor]} {cor}" for cor in _MARCA_COR if cor in cores_usadas))
+        saida.append("")
     for pagina, texto in notas:
         por_pagina.setdefault(int(pagina), {"grifos": [], "nota": ""})["nota"] = texto
 

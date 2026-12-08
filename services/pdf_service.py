@@ -65,7 +65,11 @@ def abrir(caminho: str, senha: str = None, usar_guardada: bool = True):
 #
 # A paginacao roda num PROCESSO separado: numa thread ela seguraria o Python
 # os ~8 s inteiros e a janela pararia do mesmo jeito.
-_VERSAO_PAGINACAO = "a5v1"            # muda se _LAYOUT_REFLUIVEL mudar
+# Muda se _LAYOUT_REFLUIVEL mudar -- ou se mudar o que e gravado junto com o
+# PDF. v2: a tabela de ligaduras passou a cobrir a ligadura que sai como
+# caractere de controle ("in\x7fnito") e a que coincide com uma letra de
+# verdade ("Última"); as paginas sao as mesmas da v1, so a tabela muda.
+_VERSAO_PAGINACAO = "a5v2"
 _PRODUTOR_EPUB = "Lumina EPUB paginado"
 _em_preparo = set()
 _trava_preparo = threading.Lock()
@@ -123,7 +127,7 @@ def apagar_caches(id_livro, caminho=None):
         if paginado:
             identidades.append(PDFService.gerar_id_unico(paginado))
         for arquivo in glob.glob(os.path.join(user_path("epub_paginado"),
-                                              f"{glob.escape(id_livro)}_*.pdf")):
+                                              f"{glob.escape(id_livro)}_*.pdf*")):
             sem_erro(os.remove, arquivo)
         if paginado:
             sem_erro(os.remove, paginado)
@@ -159,13 +163,29 @@ def veio_de_epub(doc) -> bool:
 _LIGADURAS_PADRAO = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi",
                      "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st", "‑": "-"}
 _MARCA_LIGADURAS = "lumina-ligaduras:"
+# Prefixo, na tabela gravada, da troca que so vale no meio de palavra.
+_MEIO_DE_PALAVRA = "meio:"
+
+
+def _estranho(caractere) -> bool:
+    """Caractere que so pode ter saido de uma fonte mal mapeada: fora do
+    ASCII ("Ö" no lugar de "fi") ou de controle ("\\x7f" -- a ligadura do
+    negrito dos titulos saia assim e "infinito" ficava "in nito")."""
+    return not caractere.isspace() and (not caractere.isascii()
+                                        or not caractere.isprintable())
 
 
 def _descobrir_ligaduras(epub, pdf):
-    """{caractere errado: texto certo} comparando paginas de amostra."""
+    """{caractere errado: texto certo} comparando o PDF com o EPUB.
+
+    Chave de um caractere: troca incondicional. Chave "meio:X": o caractere
+    X tambem existe DE VERDADE no livro (o "Ú" de "Última"), entao so e
+    trocado no meio de palavra, depois de minuscula ("Mittag-LeÚer").
+    """
     import difflib
     from collections import Counter
     contagem = Counter()
+    legitimos = Counter()
     padrao = str.maketrans(_LIGADURAS_PADRAO)
     # Todas as paginas, mas o diff (caro) so roda onde aparece um caractere
     # que nao existe no EPUB -- as trocas raras (a ligadura do negrito, por
@@ -176,16 +196,34 @@ def _descobrir_ligaduras(epub, pdf):
             b = pdf.load_page(numero).get_text().translate(padrao).replace("\xa0", " ")
         except Exception:
             continue
-        if not any(not ch.isascii() for ch in set(b) - set(a)):
+        legitimos.update(a)
+        if not any(_estranho(ch) for ch in set(b) - set(a)):
             continue
         for op, i1, i2, j1, j2 in difflib.SequenceMatcher(
                 None, a, b, autojunk=False).get_opcodes():
-            if (op == "replace" and j2 - j1 == 1 and 2 <= i2 - i1 <= 3
-                    and a[i1:i2].isalpha() and not b[j1:j2].isascii()):
-                contagem[(b[j1:j2], a[i1:i2])] += 1
+            if op != "replace" or j2 - j1 != 1 or not _estranho(b[j1:j2]):
+                continue
+            certo = a[i1:i2]
+            # 2-3 letras = ligadura; 1 letra ou digito = glifo solto que a
+            # fonte mapeou errado ("n2" saindo "nƁ").
+            if (2 <= len(certo) <= 3 and certo.isalpha()) or (
+                    len(certo) == 1 and certo.isalnum()):
+                contagem[(b[j1:j2], certo)] += 1
     tabela = {}
     for (errado, certo), vezes in contagem.most_common():
-        if errado not in tabela:
+        if errado in tabela or _MEIO_DE_PALAVRA + errado in tabela:
+            continue
+        reais = legitimos[errado]
+        if not reais:
+            tabela[errado] = certo
+        elif len(certo) == 1:
+            continue
+        elif errado.isupper() and certo.islower():
+            # Maiuscula depois de minuscula nao existe em palavra nenhuma:
+            # ali e a ligadura. No comeco da palavra e a letra de verdade
+            # ("Última" virava "fflltima").
+            tabela[_MEIO_DE_PALAVRA + errado] = certo
+        elif vezes >= 5 * reais:
             tabela[errado] = certo
     return tabela
 
@@ -194,12 +232,15 @@ def tabela_de_texto(doc):
     """Tabela de `str.translate` que conserta o texto de um EPUB paginado.
 
     None para qualquer outro documento (nada a consertar). Fica guardada no
-    proprio objeto: e consultada a cada pagina extraida.
+    proprio objeto: e consultada a cada pagina extraida. Para consertar um
+    texto use `consertar_texto`, que aplica tambem as trocas de meio de
+    palavra.
     """
     tabela = getattr(doc, "_lumina_tabela", False)
     if tabela is not False:
         return tabela
     tabela = None
+    meio = None
     try:
         meta = doc.metadata or {}
         if meta.get("producer", "").startswith(_PRODUTOR_EPUB):
@@ -207,22 +248,60 @@ def tabela_de_texto(doc):
             chaves = meta.get("keywords") or ""
             if _MARCA_LIGADURAS in chaves:
                 import json
-                mapa.update(json.loads(chaves.split(_MARCA_LIGADURAS, 1)[1]))
+                descobertas = json.loads(chaves.split(_MARCA_LIGADURAS, 1)[1])
+                mapa.update({k: v for k, v in descobertas.items() if len(k) == 1})
+                trocas = {k[len(_MEIO_DE_PALAVRA):]: v for k, v in descobertas.items()
+                          if k.startswith(_MEIO_DE_PALAVRA)
+                          and len(k) == len(_MEIO_DE_PALAVRA) + 1}
+                if trocas:
+                    meio = (re.compile("(?<=[a-zà-öø-ÿ])[" + re.escape("".join(trocas)) + "]"),
+                            trocas)
             tabela = str.maketrans(mapa)
     except Exception:
-        tabela = None
+        tabela = meio = None
     try:
         doc._lumina_tabela = tabela
+        doc._lumina_meio = meio
     except Exception:
         pass
     return tabela
 
 
+def consertar_texto(doc, texto, antes=""):
+    """`texto` de um EPUB paginado com as ligaduras de volta no lugar.
+
+    `antes` e o que vem logo antes dele na mesma linha: o extrator parte a
+    linha em trechos justamente na ligadura ("Mittag-Le" | "Úer"), e a troca
+    de meio de palavra precisa ver a minuscula do trecho anterior.
+    """
+    tabela = tabela_de_texto(doc)
+    if not tabela or not texto:
+        return texto
+    texto = texto.translate(tabela)
+    meio = getattr(doc, "_lumina_meio", None)
+    if meio:
+        contexto = antes[-1:]
+        texto = meio[0].sub(lambda achado: meio[1][achado.group()],
+                            contexto + texto)[len(contexto):]
+    return texto
+
+
 def texto_da_pagina(doc, numero):
     """Texto puro de uma pagina, ja consertado (use no lugar de get_text)."""
     texto = doc.load_page(numero).get_text("text")
-    tabela = tabela_de_texto(doc)
-    return texto.translate(tabela) if tabela else texto
+    if not texto.strip():
+        # Pagina escaneada: o texto que a pessoa le veio do OCR e mora no
+        # cache em disco. Sem isto a busca (Ctrl+F), o indice e o assistente
+        # nunca achavam nada num livro escaneado -- nem a palavra na tela.
+        try:
+            from services import ocr
+            linhas = ocr._ler_disco(doc, numero)
+            if linhas:
+                return "\n".join(" ".join(palavra for palavra, _caixa in linha["palavras"])
+                                 for linha in linhas)
+        except Exception:
+            pass
+    return consertar_texto(doc, texto)
 
 
 def converter_epub(entrada, saida):
@@ -248,6 +327,44 @@ def converter_epub(entrada, saida):
     pdf.close()
     doc.close()
     os.replace(temporario, saida)
+    # A paginacao de uma versao anterior do MESMO livro ("<id>_a5v1.pdf")
+    # nao sera mais aberta: sem apagar, ficava orfa ate o livro ser removido.
+    achado = re.fullmatch(r"([0-9a-f]{32})_\w+\.pdf", os.path.basename(saida))
+    if achado:
+        import glob
+        for antigo in glob.glob(os.path.join(os.path.dirname(saida) or ".",
+                                             achado.group(1) + "_*.pdf")):
+            if os.path.abspath(antigo) != os.path.abspath(saida):
+                try:
+                    os.remove(antigo)
+                except OSError:
+                    pass                # aberto em outra janela: fica
+
+
+def _marca_de_falha(caminho):
+    return caminho_cache_epub(caminho) + ".falhou"
+
+
+def _paginacao_ja_falhou(caminho) -> bool:
+    """Este EPUB ja foi tentado e o MuPDF nao consegue grava-lo como PDF?
+
+    Ha livros em que a conversao SEMPRE falha ("substitute font creation is
+    not implemented"). Sem lembrar disso, cada abertura lancava de novo um
+    processo que trabalhava varios segundos para falhar igual. A marca vale
+    enquanto o arquivo for o mesmo (e some com a versao da paginacao).
+    """
+    try:
+        return os.path.getmtime(_marca_de_falha(caminho)) >= os.path.getmtime(caminho)
+    except OSError:
+        return False
+
+
+def _anotar_falha_de_paginacao(caminho):
+    try:
+        with open(_marca_de_falha(caminho), "w", encoding="utf-8") as arq:
+            arq.write("a conversao deste EPUB para PDF falhou; o livro abre direto do EPUB")
+    except OSError:
+        pass
 
 
 def preparar_epub(caminho, ao_terminar=None):
@@ -261,6 +378,10 @@ def preparar_epub(caminho, ao_terminar=None):
     if epub_pronto(caminho):
         if ao_terminar:
             ao_terminar(True)
+        return
+    if _paginacao_ja_falhou(caminho):
+        if ao_terminar:
+            ao_terminar(False)
         return
     with _trava_preparo:
         if caminho in _em_preparo:
@@ -286,8 +407,11 @@ def preparar_epub(caminho, ao_terminar=None):
                 # Outro preparo pode ter gerado o mesmo destino enquanto
                 # esperavamos a vaga.
                 if not epub_pronto(caminho):
-                    subprocess.run(comando, timeout=600, env=ambiente,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    processo = subprocess.run(
+                        comando, timeout=600, env=ambiente,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    if processo.returncode != 0 and not os.path.exists(destino):
+                        _anotar_falha_de_paginacao(caminho)
             ok = os.path.exists(destino)
         except Exception as erro:
             print(f"[PDFService] Paginacao do EPUB falhou: {erro}")

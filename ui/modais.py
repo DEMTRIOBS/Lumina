@@ -26,7 +26,7 @@ class Modais:
     @staticmethod
     def confirmar(pai, titulo, mensagem, texto_ok="Confirmar", texto_cancelar="Cancelar",
                   perigo=False, ao_confirmar=None):
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, titulo, 470, 260, pai.winfo_toplevel())
 
         corpo = C.quadro(modal, "transparent")
@@ -66,7 +66,7 @@ class Modais:
 
     @staticmethod
     def aviso(pai, titulo, mensagem):
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, titulo, 470, 250, pai.winfo_toplevel())
         corpo = C.quadro(modal, "transparent")
         corpo.pack(fill="both", expand=True, padx=ESP["xl"], pady=ESP["xl"])
@@ -87,7 +87,7 @@ class Modais:
     def pedir_texto(pai, titulo, descricao, valor_inicial, ao_confirmar,
                     texto_ok="Confirmar", dica="Nome"):
         """Prompt de uma linha, usado para criar e renomear pastas."""
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, titulo, 440, 230, pai.winfo_toplevel())
 
         corpo = C.quadro(modal, "transparent")
@@ -133,7 +133,7 @@ class Modais:
     @staticmethod
     def escolher_da_lista(pai, titulo, descricao, opcoes, atual, ao_escolher):
         """Lista simples de escolha unica, com o item atual em destaque."""
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, titulo, 460, 520, pai.winfo_toplevel())
 
         corpo = C.quadro(modal, "transparent")
@@ -172,7 +172,7 @@ class Modais:
     def escolher_pasta(pai, pastas, ao_escolher, titulo="Mover para",
                        excluir_ids=None, atual=None, permitir_raiz=True):
         """Arvore de pastas achatada com recuo, para escolher um destino."""
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, titulo, 460, 520, pai.winfo_toplevel())
         excluir_ids = excluir_ids or set()
 
@@ -245,7 +245,7 @@ class Modais:
         """
         from tkinter import colorchooser
 
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, "Personalizar tema", 560, 650, pai.winfo_toplevel())
 
         papel, texto, destaque = base or (cfg.obter("cor_papel", "#1E1E1E"),
@@ -369,7 +369,7 @@ class Modais:
     # =====================================================================
     @staticmethod
     def menu_pasta(pai, pasta, ao_abrir, ao_nova_sub, ao_renomear, ao_mover, ao_excluir):
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, pasta["nome"], 400, 370, pai.winfo_toplevel())
 
         corpo = C.quadro(modal, "transparent")
@@ -409,7 +409,7 @@ class Modais:
     @staticmethod
     def menu_livro(pai, livro, nome_pasta, ao_abrir, ao_renomear, ao_categorizar,
                    ao_mover, ao_fixar, ao_abrir_pasta, ao_recriar_capa, ao_remover):
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, livro.get("titulo") or "Livro", 420, 530,
                          pai.winfo_toplevel())
 
@@ -466,7 +466,7 @@ class Modais:
     # =====================================================================
     @staticmethod
     def abrir_notas(pai, banco, id_livro, pagina, ao_salvar=None):
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, f"Anotações — página {pagina + 1}", 560, 460,
                          pai.winfo_toplevel())
 
@@ -526,7 +526,7 @@ class Modais:
     # =====================================================================
     @staticmethod
     def abrir_zoom_imagem(pai, dados_imagem):
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, "Visualizar imagem", 900, 700, pai.winfo_toplevel())
 
         try:
@@ -616,7 +616,7 @@ class Modais:
     def abrir_configuracoes(pai, cfg, ao_mudar_tema=None, aba=None):
         """Configuracoes. `aba` abre direto numa delas (ex.: "Atalhos", que
         e o destino do F1)."""
-        modal = ctk.CTkToplevel(pai)
+        modal = C.Janela(pai)
         C.preparar_modal(modal, "Configurações", 660, 640, pai.winfo_toplevel())
 
         abas = ctk.CTkTabview(modal, fg_color=T.superficie, segmented_button_fg_color=T.superficie_alt,
@@ -632,7 +632,7 @@ class Modais:
         Modais._aba_voz(paginas["Voz"], cfg)
         Modais._aba_contexto(paginas["Contexto"], cfg, pai)
         Modais._aba_atalhos(paginas["Atalhos"])
-        Modais._aba_sobre(paginas["Sobre"], cfg)
+        Modais._aba_sobre(paginas["Sobre"], cfg, pai)
         if aba in paginas:
             abas.set(aba)
 
@@ -1380,7 +1380,7 @@ class Modais:
                                               padx=(0, ESP["md"]))
 
     @staticmethod
-    def _aba_sobre(pai, cfg=None):
+    def _aba_sobre(pai, cfg=None, dona=None):
         from core.branding import carregar_arte, carregar_logo
 
         # Rolavel: com o bloco de atualizacao, o conteudo passa da altura do
@@ -1388,9 +1388,9 @@ class Modais:
         area = C.rolavel(pai, "superficie")
         area.pack(fill="both", expand=True)
 
-        # A arte completa ja traz o nome e o "PDF READER"; sem ela, cai no
-        # simbolo + nome escrito.
-        arte = carregar_arte(420)
+        # A arte completa ja traz o nome e a legenda; sem ela, cai no
+        # simbolo + nome escrito. Cantos redondos: e um cartao claro.
+        arte = carregar_arte(420, cantos=16)
         if arte is not None:
             ctk_img = ctk.CTkImage(light_image=arte, dark_image=arte,
                                    size=(arte.width, arte.height))
@@ -1412,9 +1412,141 @@ class Modais:
                  "dividida, ao lado das suas outras janelas de trabalho.",
                  12, "normal", "texto_suave", ancora="center", justify="center").pack()
 
-        C.rotulo(area, f"Seus dados ficam em:\n{user_path()}", 9, "normal", "texto_suave",
-                 ancora="center", justify="center").pack(pady=ESP["xl"])
+        Modais._bloco_dados(area, dona)
         Modais._bloco_atualizacao(area, cfg)
+
+    # =====================================================================
+    # BACKUP E RESTAURACAO
+    # =====================================================================
+    @staticmethod
+    def _resumo_backup(resumo):
+        return ", ".join((plural(resumo.get("livros", 0), "livro"),
+                          plural(resumo.get("grifos", 0), "grifo"),
+                          plural(resumo.get("notas", 0), "anotação", "anotações"),
+                          plural(resumo.get("marcadores", 0), "marcador", "marcadores")))
+
+    @staticmethod
+    def _bloco_dados(area, dona=None):
+        """Onde os dados moram + backup/restauracao (services/backup.py)."""
+        from tkinter import filedialog
+
+        from services import backup
+
+        caixa = C.quadro(area, "superficie_alt", raio=RAIO["sm"])
+        caixa.pack(fill="x", padx=ESP["lg"], pady=(ESP["xl"], ESP["md"]))
+        C.rotulo(caixa, "Seus dados", 12, "bold").pack(fill="x", padx=ESP["md"],
+                                                      pady=(ESP["sm"], 0))
+        C.rotulo(caixa, f"Ficam em {user_path()}", 10, "normal", "texto_suave",
+                 wraplength=480, justify="left").pack(fill="x", padx=ESP["md"])
+        C.rotulo(caixa, "O backup guarda progresso, grifos, anotações, marcadores, "
+                        "revisão, pastas e capas num único arquivo. Os livros (PDF/EPUB) "
+                        "e as chaves de API não entram.",
+                 10, "normal", "texto_suave", wraplength=480,
+                 justify="left").pack(fill="x", padx=ESP["md"], pady=(2, 0))
+        linha = C.quadro(caixa, "transparent")
+        linha.pack(fill="x", padx=ESP["md"], pady=ESP["sm"])
+        estado = C.rotulo(caixa, "", 10, "normal", "texto_suave", wraplength=480,
+                          justify="left")
+
+        def mostrar(texto, cor="texto_suave"):
+            if C._existe(caixa):
+                estado.configure(text=texto, text_color=getattr(T, cor))
+                estado.pack(fill="x", padx=ESP["md"], pady=(0, ESP["sm"]))
+
+        def ocupar(ocupado):
+            if C._existe(caixa):
+                for botao in (botao_backup, botao_restaurar):
+                    botao.configure(state="disabled" if ocupado else "normal")
+
+        def em_segundo_plano(trabalho, ao_terminar):
+            ocupar(True)
+
+            def trabalhador():
+                try:
+                    resultado, erro = trabalho(), None
+                except Exception as falha:
+                    resultado, erro = None, falha
+
+                def entregar():
+                    ocupar(False)
+                    ao_terminar(resultado, erro)
+                C.na_ui(entregar, caixa)
+            threading.Thread(target=trabalhador, daemon=True).start()
+
+        def fazer_backup():
+            destino = filedialog.asksaveasfilename(
+                parent=caixa.winfo_toplevel(), title="Salvar backup da biblioteca",
+                defaultextension=".zip", initialfile=backup.nome_sugerido(),
+                filetypes=[("Backup do Lumina", "*.zip")])
+            if not destino:
+                return
+            mostrar("Gravando o backup…")
+
+            def terminou(resumo, erro):
+                if erro is not None:
+                    mostrar(f"Não foi possível gravar o backup: {C.mensagem_erro(erro)}",
+                            "perigo")
+                else:
+                    mostrar(f"Backup salvo ({Modais._resumo_backup(resumo)}) em "
+                            f"{destino}", "sucesso")
+            em_segundo_plano(lambda: backup.criar_backup(destino), terminou)
+
+        def restaurar():
+            origem = filedialog.askopenfilename(
+                parent=caixa.winfo_toplevel(), title="Escolher backup do Lumina",
+                filetypes=[("Backup do Lumina", "*.zip")])
+            if not origem:
+                return
+            mostrar("Conferindo o backup…")
+
+            def conferido(resumo, erro):
+                if erro is not None:
+                    mostrar(str(erro) if isinstance(erro, backup.BackupInvalido)
+                            else f"Não foi possível ler o backup: {C.mensagem_erro(erro)}",
+                            "perigo")
+                    return
+                mostrar("")
+                Modais.confirmar(
+                    caixa, "Restaurar este backup?",
+                    f"Backup de {resumo.get('criado_em', 'data desconhecida')}: "
+                    f"{Modais._resumo_backup(resumo)}.\n\n"
+                    "A biblioteca atual será SUBSTITUÍDA pela do backup na próxima "
+                    "abertura do Lumina. Uma cópia da atual fica guardada na pasta de "
+                    "dados, e as chaves de API deste computador são mantidas.",
+                    texto_ok="Restaurar", perigo=True, ao_confirmar=agendar)
+
+            def agendar():
+                mostrar("Preparando a restauração…")
+
+                def agendado(_, erro):
+                    if erro is not None:
+                        mostrar(str(erro) if isinstance(erro, backup.BackupInvalido)
+                                else "Não foi possível preparar a restauração: "
+                                     f"{C.mensagem_erro(erro)}", "perigo")
+                        return
+                    mostrar("Restauração pronta: ela é aplicada quando o Lumina "
+                            "abrir de novo.", "sucesso")
+                    app = dona.winfo_toplevel() if dona is not None else None
+                    if app is not None and hasattr(app, "_ao_fechar"):
+                        Modais.confirmar(
+                            caixa, "Fechar o Lumina agora?",
+                            "A restauração é concluída na próxima abertura. Feche e "
+                            "abra o Lumina para ver a biblioteca do backup.",
+                            texto_ok="Fechar agora", texto_cancelar="Depois",
+                            ao_confirmar=app._ao_fechar)
+                em_segundo_plano(lambda: backup.agendar_restauracao(origem), agendado)
+
+            em_segundo_plano(lambda: backup.inspecionar(origem), conferido)
+
+        botao_backup = C.botao(linha, "Fazer backup…", fazer_backup, largura=150,
+                               variante="secundario")
+        botao_backup.pack(side="left")
+        botao_restaurar = C.botao(linha, "Restaurar…", restaurar, largura=120,
+                                  variante="secundario")
+        botao_restaurar.pack(side="left", padx=ESP["sm"])
+        if backup.restauracao_pendente():
+            mostrar("Há uma restauração agendada: ela é aplicada quando o Lumina "
+                    "abrir de novo.", "destaque")
 
     # =====================================================================
     # ATUALIZACAO

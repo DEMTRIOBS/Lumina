@@ -525,6 +525,8 @@ class TestNotasDeRodape(unittest.TestCase):
         # "m2" de area, expoente: nao ha nota "2" na pagina
         blocos = self._blocos_com_chamada(marca="2", nota=False, depois_de="100 m")
         self.assertFalse(any(b.notas for b in blocos))
+        # ... e, elevado, volta a ser expoente em vez de "100 m2"
+        self.assertTrue(any("100 m² e depois" in b.texto for b in blocos))
 
 
 _SUMARIO_IMPRESSO = [
@@ -668,6 +670,724 @@ class TestDiversos(unittest.TestCase):
         self.assertIn("> trecho grifado", md)
         self.assertIn("minha nota", md)
         self.assertIn("Página 10", md)
+
+
+# As fontes embutidas do PDF nao tem travessao; estas (do sistema) tem.
+_FONTE_COM_TRAVESSAO = next((c for c in (
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "times.ttf"),
+    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+    "/System/Library/Fonts/Supplemental/Times New Roman.ttf") if os.path.exists(c)), None)
+
+
+def _linhas(pg, linhas, y=100, passo=15, tamanho=11, arquivo=None):
+    """Linhas em posicoes exatas: (x, texto). Devolve o y seguinte."""
+    for x, texto in linhas:
+        if arquivo:
+            pg.insert_text((x, y), texto, fontsize=tamanho, fontname="sistema",
+                           fontfile=arquivo)
+        else:
+            pg.insert_text((x, y), texto, fontsize=tamanho, fontname="tiro")
+        y += passo
+    return y
+
+
+_CHEIA = "linha cheia de texto corrido que vai de uma margem ate a outra da coluna sem"
+
+
+class TestParagrafosEHifens(unittest.TestCase):
+    """Regras de montagem do paragrafo: recuo, hifen de fim de linha, travessao."""
+
+    def _motor(self, montar, paginas=6):
+        doc = fitz.open()
+        for n in range(paginas):
+            montar(doc.new_page(width=595, height=842), n)
+        return MotorReflow(doc)
+
+    def _paragrafos(self, montar, pagina=2):
+        return [b.texto for b in self._motor(montar).pagina(pagina).blocos
+                if b.tipo == "paragrafo"]
+
+    def test_recuo_da_primeira_linha_abre_paragrafo(self):
+        def montar(pg, n):
+            y = 100
+            for _ in range(4):
+                y = _linhas(pg, [(96, "Primeira " + _CHEIA), (72, _CHEIA + " parar e"),
+                                 (72, "termina aqui com a largura quase toda ocupada pelo texto.")], y)
+        paragrafos = self._paragrafos(montar)
+        self.assertEqual(len(paragrafos), 4, paragrafos)
+
+    def test_hifen_de_enclise_e_de_endereco_ficam(self):
+        def montar(pg, n):
+            _linhas(pg, [
+                (72, "Este apendice mostra muitos exemplos e voce pode sempre usá-"),
+                (72, "la em seus proprios testes; a pagina original fica no endereco"),
+                (72, "http://bit.ly/getting-started-"),
+                (72, "with-sql e a quebra comum de silaba continua sendo desfei-"),
+                (72, "ta como sempre foi, sem deixar o traco no meio da palavra.")])
+        texto = " ".join(self._paragrafos(montar))
+        self.assertIn("usá-la", texto)
+        self.assertIn("getting-started-with-sql", texto)
+        self.assertIn("desfeita", texto)
+
+    @unittest.skipUnless(_FONTE_COM_TRAVESSAO, "sem fonte com travessao")
+    def test_travessao_no_meio_da_frase_nao_vira_lista(self):
+        def montar(pg, n):
+            _linhas(pg, arquivo=_FONTE_COM_TRAVESSAO, linhas=[
+                (72, "A primeira mencao conhecida de um quadrado magico desse tipo"),
+                (72, "— um quadrado de ordem tres — e de um texto chines muito antigo"),
+                (72, "que os historiadores situam por volta do seculo sete antes de Cristo.")])
+        blocos = self._motor(montar).pagina(2).blocos
+        self.assertFalse(any(b.tipo == "lista" for b in blocos), [(b.tipo, b.texto) for b in blocos])
+        self.assertEqual(len([b for b in blocos if b.tipo == "paragrafo"]), 1)
+
+    @unittest.skipUnless(_FONTE_COM_TRAVESSAO, "sem fonte com travessao")
+    def test_falas_de_dialogo_sao_paragrafos_e_nao_lista(self):
+        def montar(pg, n):
+            y = 100
+            for _ in range(6):
+                y = _linhas(pg, [
+                    (96, "— Voce vai mesmo embora amanha cedo? — perguntou ela, sem olhar."),
+                    (96, "— Vou. Ja esta tudo arrumado e o carro vem me buscar as seis horas"),
+                    (72, "da manha, antes de o sol nascer."),
+                    (96, "Ela ficou em silencio por um longo tempo, olhando a chuva cair la fora"),
+                    (72, "e pensando em tudo o que ainda queria dizer a ele.")], y,
+                    arquivo=_FONTE_COM_TRAVESSAO)
+        motor = self._motor(montar)
+        self.assertTrue(motor.travessao_dialogo)
+        blocos = motor.pagina(2).blocos
+        self.assertFalse(any(b.tipo == "lista" for b in blocos), [(b.tipo, b.texto) for b in blocos])
+        falas = [b.texto for b in blocos if b.texto.startswith("—")]
+        self.assertEqual(len(falas), 12, falas)
+        self.assertTrue(any(f.endswith("antes de o sol nascer.") for f in falas), falas)
+
+    def test_cabecalho_colado_respeita_mencao_de_verdade(self):
+        motor = MotorReflow(fitz.open())
+        motor.recorrentes_corpo = {"Casa do Código"}
+        motor._re_cabecalhos = None
+        tirar = motor._tirar_cabecalho_colado
+        self.assertEqual(tirar("Casa do Código Há a tecla de atalho para abrir."),
+                         "Há a tecla de atalho para abrir.")
+        self.assertEqual(tirar("Faça tabuadas Casa do Código Nesse momento, o código é este."),
+                         "Faça tabuadas Nesse momento, o código é este.")
+        self.assertEqual(tirar("no console do Chrome Casa do Código não haverá erro."),
+                         "no console do Chrome não haverá erro.")
+        for fica in ("Conheça os livros da Casa do Código Editora neste endereço.",
+                     "O Casa do Código Futebol Clube completou cem anos.",
+                     "Veja outros livros na Casa do Código."):
+            self.assertEqual(tirar(fica), fica)
+
+    def test_linha_de_codigo_repetida_nao_e_cabecalho(self):
+        from services.reflow import _RE_ASSINATURA_DE_CODIGO as codigo
+        for linha in ("var ano = #;", "for(var i = #; i < segredos.length; i = i + #) {",
+                      "desenhaquadradoverde(x, #);", "var botaoclicado = function() {"):
+            self.assertTrue(codigo.search(linha), linha)
+        for cabecalho in ("casa do código", "capítulo #. comece a programar hoje",
+                          "e-book gerado especialmente para fulano de tal - fulano#@gma"):
+            self.assertFalse(codigo.search(cabecalho), cabecalho)
+
+    def test_tamanho_infinito_do_epub_e_corrigido(self):
+        from services.reflow import _consertar
+        doc = fitz.open()
+        pg = doc.new_page(width=400, height=600)
+        dados = _consertar({"width": 4.29e9, "height": 4.29e9, "blocks": []}, pg)
+        self.assertEqual((dados["width"], dados["height"]), (400, 600))
+
+
+def _livro_nativo(montar, paginas=6):
+    """Livro de texto nativo; `montar(pg)` desenha a pagina 2 (indice 2)."""
+    doc = fitz.open()
+    for n in range(paginas):
+        pg = doc.new_page(width=595, height=842)
+        if n == 2:
+            montar(pg)
+        else:
+            _caixa(pg, 80, FRASE * 8)
+    return doc
+
+
+class TestCapaEmLivroNativo(unittest.TestCase):
+
+    def test_capa_de_livro_nativo_sai_so_como_imagem(self):
+        # A capa e uma imagem com letreiro: o OCR lia "COMPETENTE O
+        # suncltNTt" e trocava a capa por titulos de lixo.
+        rascunho = fitz.open()
+        capa = rascunho.new_page(width=595, height=842)
+        capa.draw_rect(capa.rect, fill=(0.1, 0.1, 0.4))
+        capa.insert_text((60, 300), "HISTORIAS DA", fontsize=48, color=(1, 1, 1))
+        capa.insert_text((60, 360), "MATEMATICA", fontsize=48, color=(1, 1, 1))
+        capa.insert_text((60, 420), "Da contagem nos dedos a inteligencia artificial",
+                         fontsize=20, color=(1, 1, 1))
+        foto = capa.get_pixmap(matrix=fitz.Matrix(1.5, 1.5)).tobytes("png")
+        doc = fitz.open()
+        pg = doc.new_page(width=595, height=842)
+        pg.insert_image(pg.rect, stream=foto)
+        for _ in range(6):
+            _caixa(doc.new_page(width=595, height=842), 80, FRASE * 8)
+        motor = MotorReflow(doc)
+        self.assertTrue(motor.texto_nativo)
+        resultado = motor.pagina(0)
+        self.assertTrue(resultado.digitalizada)
+        self.assertEqual([b.tipo for b in resultado.blocos], ["imagem"])
+
+    def test_livro_so_de_imagens_nao_e_nativo(self):
+        doc = fitz.open()
+        for _ in range(6):
+            pg = doc.new_page(width=595, height=842)
+            pg.insert_image(pg.rect, stream=_png("navy", (600, 850)))
+        self.assertFalse(MotorReflow(doc).texto_nativo)
+
+
+def _texto_com_marca(pg, y, antes, marca, depois, desvio=-4, tamanho_marca=7):
+    """`antes` + marca miuda (elevada: desvio < 0; rebaixada: > 0) + `depois`."""
+    pg.insert_text((72, y), antes, fontname="tiro", fontsize=11)
+    x = 72 + fitz.get_text_length(antes, fontname="tiro", fontsize=11)
+    pg.insert_text((x, y + desvio), marca, fontname="tiro", fontsize=tamanho_marca)
+    x += fitz.get_text_length(marca, fontname="tiro", fontsize=tamanho_marca)
+    pg.insert_text((x, y), depois, fontname="tiro", fontsize=11)
+
+
+class _DocFalso:
+    """So o que a tabela de ligaduras consulta: paginas de texto e metadados."""
+
+    class _Pagina:
+        def __init__(self, texto):
+            self.texto = texto
+
+        def get_text(self, *_a, **_k):
+            return self.texto
+
+    def __init__(self, paginas, metadata=None):
+        self.paginas = paginas
+        self.metadata = metadata or {}
+
+    def __len__(self):
+        return len(self.paginas)
+
+    def load_page(self, numero):
+        return self._Pagina(self.paginas[numero])
+
+
+class TestLigadurasDoEpub(unittest.TestCase):
+    """O MuPDF troca ligaduras por um caractere qualquer ao paginar o EPUB."""
+
+    EPUB = ["O paraiso infinito e o problema dos 36 oficiais.\n"
+            "Leonardo baseou sua Última ceia numa composicao.\n",
+            "O sueco Mittag-Leffler refletiu sobre o infinito.\n"
+            "A formula n(n2 + 1)/2 define o fluxo.\n"] + [
+            "Mittag-Leffler e o infinito refletido.\n"] * 3
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        from services import pdf_service
+        cls.servico = pdf_service
+        # fi -> "\x7f" (titulos) e "Ö"; fl -> "Ø"; ffl -> "Ú" (que tambem e
+        # letra de verdade em "Última"); o 2 da formula -> "Ɓ".
+        cls.pdf = [p.replace("Leffler", "LeÚer").replace("fi", "Ö").replace("fl", "Ø")
+                   .replace("n2", "nƁ") for p in cls.EPUB]
+        cls.pdf[0] = cls.pdf[0].replace("inÖnito", "in\x7fnito")
+        cls.tabela = pdf_service._descobrir_ligaduras(_DocFalso(cls.EPUB), _DocFalso(cls.pdf))
+        cls.doc = _DocFalso(cls.pdf, {
+            "producer": pdf_service._PRODUTOR_EPUB,
+            "keywords": pdf_service._MARCA_LIGADURAS + json.dumps(cls.tabela)})
+
+    def test_ligadura_que_sai_como_caractere_de_controle(self):
+        self.assertEqual(self.tabela.get("\x7f"), "fi")
+        self.assertEqual(self.tabela.get("Ö"), "fi")
+        self.assertEqual(self.tabela.get("Ɓ"), "2")
+
+    def test_letra_de_verdade_nao_e_trocada_no_comeco_da_palavra(self):
+        self.assertNotIn("Ú", self.tabela)
+        self.assertEqual(self.tabela.get("meio:Ú"), "ffl")
+        for numero, esperado in enumerate(self.EPUB):
+            self.assertEqual(self.servico.texto_da_pagina(self.doc, numero), esperado)
+
+    def test_ligadura_no_comeco_do_trecho_usa_o_trecho_anterior(self):
+        # o extrator parte a linha na ligadura: "Mittag-Le" | "Úer"
+        consertar = self.servico.consertar_texto
+        self.assertEqual(consertar(self.doc, "Úer", "Mittag-Le"), "ffler")
+        self.assertEqual(consertar(self.doc, "Última", "sua "), "Última")
+
+
+class TestNotasComAsteriscoEExpoentes(unittest.TestCase):
+
+    def _blocos(self, montar):
+        return MotorReflow(_livro_nativo(montar)).pagina(2).blocos
+
+    def test_nota_com_asterisco_em_letra_menor_nao_e_lista(self):
+        def montar(pg):
+            y = _caixa(pg, 80, FRASE * 3)
+            pg.insert_text((72, y + 20), "O trabalho era proibido pela Igreja.* Tambem fica "
+                           "explicado o nome da terca.", fontname="tiro", fontsize=11)
+            _caixa(pg, y + 40, FRASE * 3)
+            pg.insert_text((72, 700), "* Em italiano, os dias uteis sao chamados feriali.\n"
+                           "** Ja discutimos essa questao em outro capitulo.\n"
+                           "*** Ver a saga dos numeros imaginarios.",
+                           fontname="tiro", fontsize=8)
+        blocos = self._blocos(montar)
+        self.assertFalse(any(b.tipo == "lista" for b in blocos),
+                         [(b.tipo, b.texto[:40]) for b in blocos])
+        notas = [b.texto for b in blocos if b.tipo == "nota"]
+        self.assertEqual(len(notas), 3, notas)
+        self.assertTrue(notas[1].startswith("** Ja discutimos"))
+        # a chamada "Igreja.*" abre a nota "*"
+        com_link = [b for b in blocos if b.notas]
+        self.assertEqual(len(com_link), 1)
+        inicio, fim, texto = com_link[0].notas[0]
+        self.assertEqual(com_link[0].texto[inicio - 7:fim], "Igreja.*")
+        self.assertEqual(texto, "Em italiano, os dias uteis sao chamados feriali.")
+
+    def test_nota_com_asterisco_no_corpo_do_texto(self):
+        # Mesmo tamanho do texto: e nota porque esta sozinha e a pagina tem
+        # a chamada ("traduzida*").
+        def montar(pg):
+            pg.insert_text((72, 100), "A palavra foi traduzida* de forma livre nesta edicao.",
+                           fontname="tiro", fontsize=11)
+            _caixa(pg, 120, FRASE * 4)
+            pg.insert_text((72, 700), "* Nota do tradutor: no original, a palavra e outra.",
+                           fontname="tiro", fontsize=11)
+        blocos = self._blocos(montar)
+        self.assertEqual([b.tipo for b in blocos if b.texto.startswith("*")], ["nota"])
+
+    def test_lista_com_asterisco_continua_lista(self):
+        def montar(pg):
+            _caixa(pg, 80, FRASE * 2)
+            for i, item in enumerate(("* primeiro item da lista de compras",
+                                      "* segundo item da lista de compras",
+                                      "* terceiro item da lista de compras")):
+                pg.insert_text((72, 200 + i * 30), item, fontname="tiro", fontsize=8)
+        blocos = self._blocos(montar)
+        self.assertEqual([b.tipo for b in blocos if b.texto.startswith("*")], ["lista"] * 3)
+
+    def test_expoente_e_indice_sem_nota_nao_ficam_colados(self):
+        def montar(pg):
+            _texto_com_marca(pg, 100, "O teorema diz que a soma a", "2",
+                             " e sempre positiva no caso real.")
+            _texto_com_marca(pg, 140, "Desta forma temos que f", "3",
+                             " = 2 na sequencia de Fibonacci.", desvio=3)
+            _texto_com_marca(pg, 180, "Um numero muito grande como 10", "23",
+                             " bytes de informacao.")
+            _caixa(pg, 220, FRASE * 4)
+        texto = " ".join(b.texto for b in self._blocos(montar))
+        self.assertIn("soma a² e sempre", texto)
+        self.assertIn("que f₃ = 2", texto)
+        self.assertIn("como 10²³ bytes", texto)
+
+    def test_chamadas_proximas_sao_todas_achadas(self):
+        from services.reflow import _localizar_chamadas
+        texto = "a soma f1 x f2 + f2 x f3 da certo"
+        chamadas = [(" soma f1", "1", -1), ("oma f1 x f2", "2", -1),
+                    (" x f2 + f2", "2", -1), (" + f2 x f3", "3", -1)]
+        self.assertEqual([texto[i:f] for i, f, _m, _s in _localizar_chamadas(texto, chamadas)],
+                         ["1", "2", "2", "3"])
+
+
+class TestLegendasEFimDeParagrafo(unittest.TestCase):
+
+    def _blocos(self, montar):
+        return MotorReflow(_livro_nativo(montar)).pagina(2).blocos
+
+    def test_legenda_nao_vira_comeco_do_paragrafo_seguinte(self):
+        def montar(pg):
+            y = _caixa(pg, 80, FRASE * 3)
+            _linhas(pg, [(180, "Figura 3.5 - Procurando e abrindo arquivos."),
+                         (72, "Depois de abrir o arquivo, " + _CHEIA),
+                         (72, _CHEIA + " parar e"),
+                         (72, "termina aqui com a largura quase toda ocupada pelo texto.")], y + 30)
+        blocos = self._blocos(montar)
+        resumo = [(b.tipo, b.texto[:50]) for b in blocos]
+        figura = [b for b in blocos if b.texto.startswith("Figura 3.5")]
+        self.assertEqual(len(figura), 1, resumo)
+        self.assertEqual(figura[0].texto, "Figura 3.5 - Procurando e abrindo arquivos.", resumo)
+        self.assertEqual(figura[0].tipo, "legenda", resumo)
+        self.assertTrue(any(b.tipo == "paragrafo" and b.texto.startswith("Depois de abrir")
+                            for b in blocos), resumo)
+
+    def test_legenda_citada_no_fim_da_linha_continua_no_paragrafo(self):
+        # "...conforme ilustra a" | "Figura 2.1 - ..." e a frase continuando.
+        def montar(pg):
+            _linhas(pg, [(72, _CHEIA + " conforme ilustra a"),
+                         (72, "Figura 2.1 - que aparece logo adiante e mostra o resultado final,"),
+                         (72, "e o texto corrido segue normalmente depois dela ate acabar aqui.")])
+            _caixa(pg, 200, FRASE * 3)
+        blocos = self._blocos(montar)
+        self.assertTrue(any("ilustra a Figura 2.1" in b.texto for b in blocos),
+                        [(b.tipo, b.texto[:60]) for b in blocos])
+
+    def test_legenda_achatada_e_separada_da_frase_seguinte(self):
+        from services.reflow import _separar_legenda
+        antes, legenda, depois = _separar_legenda(
+            "O resultado e previsivel: Figura 1.6: Resultado das nossas mudancas "
+            "Repare que o titulo mudou de cor.")
+        self.assertEqual(antes, "O resultado e previsivel:")
+        self.assertEqual(legenda, "Figura 1.6: Resultado das nossas mudancas")
+        self.assertEqual(depois, "Repare que o titulo mudou de cor.")
+        # figura apenas citada: nada a separar
+        self.assertIsNone(_separar_legenda("Como mostra a Figura 2: Ela tem tres partes."))
+
+    def test_linha_curta_seguida_de_maiuscula_fecha_o_paragrafo(self):
+        # Paragrafos sem recuo e sem espaco entre eles: o unico sinal e a
+        # ultima linha curta.
+        def montar(pg):
+            _linhas(pg, [(72, "Comeco " + _CHEIA), (72, _CHEIA + " parar e"),
+                         (72, "termina aqui."),
+                         (72, "Outro " + _CHEIA), (72, _CHEIA + " parar e"),
+                         (72, "acaba neste ponto.")])
+        paragrafos = [b.texto for b in self._blocos(montar) if b.tipo == "paragrafo"]
+        self.assertEqual(len(paragrafos), 2, paragrafos)
+        self.assertTrue(paragrafos[1].startswith("Outro linha cheia"), paragrafos)
+
+    def test_linhas_recuadas_de_um_bloco_continuam_separadas(self):
+        # "E por ai que o capitulo comeca." | "Outubro de 2026": duas linhas
+        # recuadas depois de um paragrafo que acabou em linha curta.
+        def montar(pg):
+            _linhas(pg, [(86, "Abre " + _CHEIA), (72, _CHEIA + " parar e"),
+                         (72, "por dentro."),
+                         (86, "E por ai que o primeiro capitulo comeca."),
+                         (86, "Outubro de 2026")])
+            _caixa(pg, 300, FRASE * 3)
+        textos = [b.texto for b in self._blocos(montar)]
+        self.assertIn("E por ai que o primeiro capitulo comeca.", textos)
+        self.assertIn("Outubro de 2026", textos)
+
+
+class TestCodigoEmLetraMenor(unittest.TestCase):
+    """Livro convertido: a listagem perdeu a fonte monoespacada e so sobrou
+    a letra menor que a do texto."""
+
+    @staticmethod
+    def _linhas(*textos):
+        return [{"texto": t} for t in textos]
+
+    def test_listagem_e_codigo(self):
+        from services.reflow import _linhas_sao_codigo
+        self.assertTrue(_linhas_sao_codigo(self._linhas(
+            "<script>", "var nome = prompt('Seu nome?');",
+            "alert('Ola, ' + nome);", "</script>")))
+        # Comentario no meio nao derruba a listagem.
+        self.assertTrue(_linhas_sao_codigo(self._linhas(
+            "// calcula a idade", "var idade = 2012 - 1987;",
+            "document.write(idade);")))
+
+    def test_prosa_em_letra_menor_nao_e_codigo(self):
+        from services.reflow import _linhas_sao_codigo
+        self.assertFalse(_linhas_sao_codigo(self._linhas(
+            "Esta nota explica, em letra menor, por que o exemplo anterior",
+            "funciona em qualquer navegador moderno sem nenhuma alteracao.")))
+        self.assertFalse(_linhas_sao_codigo(self._linhas("", "   ")))
+        # Um ");" sozinho e resto de listagem, nao uma listagem.
+        self.assertFalse(_linhas_sao_codigo(self._linhas(");")))
+
+    def test_pedacos_seguidos_viram_um_bloco_com_recuo(self):
+        from services.reflow import Bloco, _unir_codigo_em_letra_menor
+        antes = Bloco("paragrafo", "Veja o exemplo:")
+        a = Bloco("codigo", "function saudar() {")
+        a.linhas_menores = [(72.0, "function saudar() {", 8.0)]
+        b = Bloco("codigo", "")
+        b.linhas_menores = [(82.7, "if (nome) {", 8.0),
+                            (93.4, "alert(nome);", 8.0),
+                            (82.7, "}", 8.0)]
+        c = Bloco("codigo", "}")
+        c.linhas_menores = [(72.0, "}", 8.0)]
+        depois = Bloco("paragrafo", "E o resultado aparece na tela.")
+        saida = _unir_codigo_em_letra_menor([antes, a, b, c, depois])
+        self.assertEqual([x.tipo for x in saida], ["paragrafo", "codigo", "paragrafo"])
+        self.assertEqual(saida[1].texto.split("\n"), [
+            "function saudar() {",
+            "  if (nome) {",
+            "    alert(nome);",
+            "  }",
+            "}"])
+        # Quem nao e listagem passa intacto.
+        self.assertEqual(saida[0].texto, "Veja o exemplo:")
+        self.assertEqual(saida[2].texto, "E o resultado aparece na tela.")
+
+
+class TestTituloPeloCabecalho(unittest.TestCase):
+    """O numero da secao ("3.6") ficou sozinho e o titulo, colado no
+    paragrafo; o cabecalho corrido das paginas diz onde o titulo acaba."""
+
+    TITULO = "Descubra quantos dias seus amigos ja viveram"
+
+    def _motor(self, cabecalho, pagina_do_cabecalho=1, paginas=6):
+        doc = fitz.open()
+        for n in range(paginas):
+            pg = doc.new_page()
+            if n == pagina_do_cabecalho and cabecalho:
+                pg.insert_text((72, 40), cabecalho, fontsize=9)
+            pg.insert_textbox(fitz.Rect(72, 80, 523, 700), FRASE * 6, fontsize=11)
+        motor = MotorReflow(doc)
+        motor._pagina_em_estrutura = 0
+        return motor
+
+    def test_titulo_sai_do_cabecalho_da_pagina_seguinte(self):
+        motor = self._motor("3.6. " + self.TITULO + " Casa do Codigo")
+        comeco = self.TITULO + " Agora que sabemos calcular a idade, vamos adiante."
+        self.assertEqual(motor._titulo_pelo_cabecalho("3.6", comeco), self.TITULO)
+
+    def test_outra_secao_nao_serve(self):
+        motor = self._motor("3.7. " + self.TITULO + " Casa do Codigo")
+        comeco = self.TITULO + " Agora que sabemos calcular a idade."
+        self.assertEqual(motor._titulo_pelo_cabecalho("3.6", comeco), "")
+
+    def test_paragrafo_que_nao_abre_com_o_titulo(self):
+        motor = self._motor("3.6. " + self.TITULO + " Casa do Codigo")
+        self.assertEqual(
+            motor._titulo_pelo_cabecalho("3.6", "Outro assunto abre este paragrafo."), "")
+
+    def test_cabecalho_longe_demais_e_ignorado(self):
+        motor = self._motor("3.6. " + self.TITULO + " Casa do Codigo",
+                            pagina_do_cabecalho=5)
+        comeco = self.TITULO + " Agora que sabemos calcular a idade."
+        self.assertEqual(motor._titulo_pelo_cabecalho("3.6", comeco), "")
+
+
+class TestEpubQueNaoConverte(unittest.TestCase):
+    """EPUB que o MuPDF nao consegue paginar: a falha e lembrada, e a
+    conversao (lenta) nao e tentada de novo a cada abertura."""
+
+    def setUp(self):
+        from services import pdf_service
+        self.servico = pdf_service
+        self.caminho = os.path.join(tempfile.mkdtemp(prefix="lumina_epub_"), "livro.epub")
+        _epub_minimo(self.caminho)
+        self.marca = pdf_service._marca_de_falha(self.caminho)
+        self.addCleanup(lambda: os.path.exists(self.marca) and os.remove(self.marca))
+
+    def test_falha_e_lembrada(self):
+        self.assertFalse(self.servico._paginacao_ja_falhou(self.caminho))
+        self.servico._anotar_falha_de_paginacao(self.caminho)
+        self.assertTrue(self.servico._paginacao_ja_falhou(self.caminho))
+
+    def test_preparo_nao_tenta_de_novo(self):
+        self.servico._anotar_falha_de_paginacao(self.caminho)
+        respostas = []
+        self.servico.preparar_epub(self.caminho, respostas.append)
+        # Responde na hora, sem lancar o processo de conversao.
+        self.assertEqual(respostas, [False])
+        self.assertNotIn(self.caminho, self.servico._em_preparo)
+
+    def test_arquivo_trocado_ganha_nova_chance(self):
+        self.servico._anotar_falha_de_paginacao(self.caminho)
+        futuro = time.time() + 3600
+        os.utime(self.caminho, (futuro, futuro))
+        # O cache leva a data do arquivo no nome ou a marca ficou mais velha:
+        # nos dois casos a falha antiga nao vale para o arquivo novo.
+        self.assertFalse(self.servico._paginacao_ja_falhou(self.caminho))
+        outra = self.servico._marca_de_falha(self.caminho)
+        self.addCleanup(lambda: os.path.exists(outra) and os.remove(outra))
+
+
+class TestAnaliseGuardada(unittest.TestCase):
+    """A analise do livro e feita uma vez e reaproveitada na abertura seguinte."""
+
+    def _livro(self, texto=FRASE):
+        caminho = os.path.join(tempfile.mkdtemp(prefix="lumina_analise_"), "livro.pdf")
+        doc = fitz.open()
+        for _ in range(6):
+            pg = doc.new_page()
+            pg.insert_textbox(fitz.Rect(72, 80, 523, 700), texto * 6, fontsize=11)
+        doc.save(caminho)
+        doc.close()
+        return caminho
+
+    @staticmethod
+    def _estado(motor):
+        return {n: v for n, v in vars(motor).items() if n not in ("doc", "_cache")}
+
+    def test_segunda_abertura_nao_analisa_de_novo(self):
+        caminho = self._livro()
+        primeiro = MotorReflow(fitz.open(caminho))
+        chamadas = []
+        original = MotorReflow._analisar
+        MotorReflow._analisar = lambda self, *a, **k: chamadas.append(1) or original(self, *a, **k)
+        try:
+            segundo = MotorReflow(fitz.open(caminho))
+        finally:
+            MotorReflow._analisar = original
+        self.assertEqual(chamadas, [], "a analise foi refeita")
+        self.assertEqual(self._estado(primeiro), self._estado(segundo))
+        self.assertEqual([b.texto for b in primeiro.pagina(1).blocos],
+                         [b.texto for b in segundo.pagina(1).blocos])
+
+    def test_arquivo_alterado_e_analisado_de_novo(self):
+        caminho = self._livro()
+        MotorReflow(fitz.open(caminho))
+        futuro = time.time() + 3600
+        os.utime(caminho, (futuro, futuro))
+        chamadas = []
+        original = MotorReflow._analisar
+        MotorReflow._analisar = lambda self, *a, **k: chamadas.append(1) or original(self, *a, **k)
+        try:
+            MotorReflow(fitz.open(caminho))
+        finally:
+            MotorReflow._analisar = original
+        self.assertEqual(chamadas, [1])
+
+    def test_documento_em_memoria_nao_usa_cache(self):
+        from services import analise_cache
+        doc = fitz.open()
+        doc.new_page()
+        self.assertIsNone(analise_cache.ler(doc, True))
+        self.assertFalse(analise_cache.gravar(doc, True, {"x": 1}))
+
+    def test_tipos_vao_e_voltam(self):
+        from collections import Counter
+        from services import analise_cache
+        estado = {"a": {"x", "y"}, "b": ({"dc": "de"}, 3), "c": Counter({"sql": 2.5}),
+                  "d": {(1, 2): "par"}, "e": {(10, 20, 30)}, "f": None, "g": [1, "dois"]}
+        ida = analise_cache.codificar(estado)
+        import json
+        volta = analise_cache.decodificar(json.loads(json.dumps(ida)))
+        self.assertEqual(volta, estado)
+        self.assertIsInstance(volta["c"], Counter)
+        with self.assertRaises(TypeError):
+            analise_cache.codificar(object())
+
+    def test_arquivo_corrompido_e_ignorado(self):
+        from services import analise_cache
+        caminho = self._livro()
+        doc = fitz.open(caminho)
+        MotorReflow(doc)
+        destino = analise_cache._arquivo(doc, MotorReflow.ocr_ativo)
+        with open(destino, "w", encoding="utf-8") as arq:
+            arq.write("{ isto nao e json")
+        self.assertIsNone(analise_cache.ler(doc, MotorReflow.ocr_ativo))
+        self.assertTrue(MotorReflow(fitz.open(caminho)).pagina(0).blocos)
+
+
+def _desenhar_tabela(pg, linhas, x0=72, y0=200, largura_col=150, altura_lin=24, fonte="helv"):
+    """Grade com reguas + texto em cada celula, como um PDF de livro tecnico."""
+    colunas = len(linhas[0])
+    x1 = x0 + largura_col * colunas
+    y1 = y0 + altura_lin * len(linhas)
+    for i in range(len(linhas) + 1):
+        pg.draw_line((x0, y0 + i * altura_lin), (x1, y0 + i * altura_lin), width=0.7)
+    for j in range(colunas + 1):
+        pg.draw_line((x0 + j * largura_col, y0), (x0 + j * largura_col, y1), width=0.7)
+    for i, linha in enumerate(linhas):
+        for j, celula in enumerate(linha):
+            pg.insert_text((x0 + j * largura_col + 6, y0 + i * altura_lin + 16), celula,
+                           fontsize=9, fontname=fonte)
+    return y1
+
+
+class TestTabelas(unittest.TestCase):
+    """Tabela com grade sai como recorte da pagina, nao como texto embaralhado."""
+
+    TABELA = [["Operador", "Descricao", "Exemplo"],
+              ["AND", "Todas verdadeiras", "x AND y"],
+              ["OR", "Alguma verdadeira", "x OR y"],
+              ["NOT", "Inverte o valor", "NOT x"]]
+
+    def _livro(self, montar):
+        doc = fitz.open()
+        for n in range(6):
+            pg = doc.new_page()
+            pg.insert_textbox(fitz.Rect(72, 72, 523, 180), FRASE * 2, fontsize=11)
+            if n == 2:
+                montar(pg)
+            pg.insert_textbox(fitz.Rect(72, 420, 523, 700), FRASE * 4, fontsize=11)
+        return MotorReflow(doc).pagina(2).blocos
+
+    def test_tabela_vira_recorte(self):
+        blocos = self._livro(lambda pg: _desenhar_tabela(pg, self.TABELA))
+        imagens = [b for b in blocos if b.tipo == "imagem"]
+        self.assertEqual(len(imagens), 1, [(b.tipo, b.texto[:30]) for b in blocos])
+        self.assertTrue(imagens[0].recolorir)
+        texto = " ".join(b.texto for b in blocos if b.texto)
+        for celula in ("Operador", "Alguma verdadeira", "NOT x"):
+            self.assertNotIn(celula, texto)
+        # A prosa em volta continua texto.
+        self.assertIn("paragrafo de teste", texto)
+        tipos = [b.tipo for b in blocos]
+        self.assertLess(tipos.index("paragrafo"), tipos.index("imagem"))
+        self.assertEqual(tipos[-1], "paragrafo")
+
+    def test_listagem_numerada_com_borda_continua_codigo(self):
+        codigo = [["1", "x = 1"], ["2", "y = 2"], ["3", "print(x + y)"], ["4", "print(y)"]]
+        blocos = self._livro(lambda pg: _desenhar_tabela(pg, codigo, fonte="cour"))
+        self.assertFalse([b for b in blocos if b.tipo == "imagem"],
+                         "a caixa de codigo virou imagem")
+        self.assertIn("print(x + y)", " ".join(b.texto for b in blocos if b.texto))
+
+    def test_o_que_conta_como_tabela(self):
+        from services.reflow import _celulas_formam_tabela
+        self.assertTrue(_celulas_formam_tabela(self.TABELA))
+        # So o cabecalho coube nesta pagina.
+        self.assertTrue(_celulas_formam_tabela([["Operador", "Descricao", "Exemplo"]]))
+        self.assertFalse(_celulas_formam_tabela([["Titulo", ""]]))
+        # Moldura em volta de um paragrafo: uma coluna so tem conteudo.
+        self.assertFalse(_celulas_formam_tabela([["Agora falta migrar.", None], ["", None]]))
+        # Numeros de linha + codigo.
+        self.assertFalse(_celulas_formam_tabela([["1", "a = 1"], ["2", "b = 2"], ["3", "c"]]))
+        # Quase tudo vazio.
+        self.assertFalse(_celulas_formam_tabela([["a", "", ""], ["", "", ""], ["", "b", ""]]))
+        self.assertFalse(_celulas_formam_tabela([]))
+
+
+class TestTituloPeloSumarioImpresso(unittest.TestCase):
+    """Secao cujo numero ficou sozinho: o sumario impresso diz o titulo."""
+
+    SUMARIO = ("Sumario\n"
+               "3.3\nRevise o codigo: calculando o IMC . . . . . . . . .\n38\n"
+               "3.4\nTrabalhe com dados capturados: pergunte a altura do usuario\n40\n"
+               "3.6\nDescubra quantos dias seus amigos ja viveram\n. . . . . . . .\n43\n"
+               "4.3\nRevisando nosso codigo: pontos do campeonato . . . .\n58\n")
+
+    def _motor(self):
+        doc = fitz.open()
+        for n in range(8):
+            pg = doc.new_page()
+            if n == 1:
+                pg.insert_text((72, 80), self.SUMARIO, fontsize=10)
+            else:
+                pg.insert_textbox(fitz.Rect(72, 80, 523, 600), FRASE * 5, fontsize=11)
+            if n == 4:
+                pg.insert_text((72, 700), "4.3", fontsize=11)
+        motor = MotorReflow(doc)
+        motor._pagina_em_estrutura = 5
+        return motor
+
+    def test_le_os_itens_do_sumario(self):
+        mapa = self._motor()._titulos_do_sumario()
+        self.assertEqual(mapa.get("3.3"), "Revise o codigo: calculando o IMC")
+        self.assertEqual(mapa.get("3.4"),
+                         "Trabalhe com dados capturados: pergunte a altura do usuario")
+        self.assertEqual(mapa.get("3.6"), "Descubra quantos dias seus amigos ja viveram")
+
+    def test_titulo_sai_do_comeco_do_paragrafo(self):
+        motor = self._motor()
+        comeco = "Revise o codigo: calculando o IMC Vamos escrever nosso codigo."
+        self.assertEqual(motor._titulo_pelo_sumario("3.3", comeco),
+                         "Revise o codigo: calculando o IMC")
+        # Paragrafo que nao abre com o titulo, ou titulo de outra secao.
+        self.assertEqual(motor._titulo_pelo_sumario("3.3", "Outro assunto aqui."), "")
+        self.assertEqual(motor._titulo_pelo_sumario("9.9", comeco), "")
+        # So bate em palavra inteira.
+        self.assertEqual(motor._titulo_pelo_sumario(
+            "3.3", "Revise o codigo: calculando o IMCorporal e mais"), "")
+
+    def test_no_proprio_sumario_nada_vira_titulo(self):
+        motor = self._motor()
+        motor._pagina_em_estrutura = 1
+        self.assertTrue(motor._no_sumario_impresso())
+        self.assertEqual(motor._titulo_pelo_sumario(
+            "3.3", "Revise o codigo: calculando o IMC . . . ."), "")
+
+    def test_titulo_que_abre_a_pagina_seguinte_sai_do_paragrafo(self):
+        from services.reflow import Bloco
+        motor = self._motor()
+        blocos = [Bloco("paragrafo", "Revisando nosso codigo: pontos do campeonato Nesse "
+                                     "momento, temos um arquivo.")]
+        motor._tirar_titulo_da_pagina_anterior(blocos)      # pagina 4 acaba em "4.3"
+        self.assertEqual(blocos[0].texto, "Nesse momento, temos um arquivo.")
+        # Sem o numero no fim da pagina anterior, o paragrafo fica como esta.
+        motor._pagina_em_estrutura = 3
+        outro = [Bloco("paragrafo", "Revisando nosso codigo: pontos do campeonato Nesse "
+                                    "momento.")]
+        motor._tirar_titulo_da_pagina_anterior(outro)
+        self.assertTrue(outro[0].texto.startswith("Revisando nosso codigo"))
 
 
 if __name__ == "__main__":

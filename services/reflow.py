@@ -61,6 +61,10 @@ _LIMIAR_RECORRENCIA = 0.30
 _IMAGEM_MIN_PX = 55
 # Abaixo disto a pagina e considerada digitalizada (imagem pura).
 _MIN_CHARS_PAGINA = 25
+# Num livro de texto nativo, a pagina sem texto so e tratada como
+# digitalizacao se o OCR achar nela pelo menos isto (uma pagina de prosa
+# passa de 1000; a capa mais carregada do acervo de teste deu 173).
+_MIN_CHARS_OCR_EM_NATIVO = 500
 
 # ------------------------------------------------------------------- FIGURAS
 # Medida em PONTOS da pagina, e nao em pixels da imagem: um logotipo de 2000 px
@@ -105,6 +109,28 @@ _MAX_MONO_FIGURA = 0.40
 # e a citacao de pagina que sobrou no comeco da linha, nao item de lista.
 _RE_MARCADOR = re.compile(r"^\s*([•‣◦⁃∙•·▪●◦\-\*–—]|"
                           r"\(?\d{1,2}[\.\)]|[a-zA-Z][\.\)](?!\s+\d))\s+")
+# Travessao no comeco da linha: em portugues e FALA de dialogo ("— Venha
+# ca — disse ela."), nao item de lista.
+# Linha de codigo que se repete no livro ("var ano = 2012;", "for(var i = 0;
+# ...) {") nao e cabecalho: tratada como tal, sumia dos exemplos.
+_RE_ASSINATURA_DE_CODIGO = re.compile(r"[{};]\s*$|\w\(.*\)|\s=\s|\w\[")
+_RE_TRAVESSAO = re.compile(r"^\s*[–—]\s+")
+# Palavra que "chama" um nome proprio logo depois (artigo/preposicao).
+_CHAMA_NOME = (r"(?:a|o|as|os|da|do|das|dos|na|no|nas|nos|de|em|e|à|ao|com|para|"
+               r"pela|pelo|por|sobre)\s")
+_TRACOS = "-–—"
+
+# Pronomes que se ligam ao verbo por hifen ("sentou-se", "utiliza-las").
+_ENCLITICOS = {"lo", "la", "los", "las", "se", "me", "lhe", "lhes"}
+# Como termina a forma verbal que recebe o pronome.
+_RE_FIM_DE_VERBO = re.compile(
+    r"(?:[áéíêô]|ou|eu|iu|ei|ava|avam|aram|eram|iram|ndo|\w{2}[aei]r)$")
+# Palavras comuns que TERMINAM como verbo+pronome ("alar-me" e "alarme").
+_NAO_SAO_ENCLISE = {"alarme", "converse", "disperse", "epiderme", "verme", "germe",
+                    "detalhe", "detalhes", "escolhe", "trabalhe", "compartilhe"}
+_RE_ENDERECO = re.compile(r"://|www\.|/")
+_RE_RESTO_DE_ENDERECO = re.compile(
+    r"[\w\-.%~]*(?:/|\.(?:html?|php|aspx?|pdf|com|org|net|io|br)\b)", re.IGNORECASE)
 
 # Faixas Unicode de escritas que nao aparecem num livro latino. Quando um PDF
 # usa fonte embutida sem tabela ToUnicode completa, o extrator devolve o
@@ -142,6 +168,109 @@ _RE_LEGENDA = re.compile(
     r"^\s*(figuras?|fig\.?|ilustra[cç][aã]o|esquemas?|diagramas?|mapas?|"
     r"tabelas?|quadros?|gr[aá]ficos?|imagens?|fotos?|listagens?|exemplos?)"
     r"\s*\.?\s*\d", re.IGNORECASE)
+# Legenda com cara de legenda: numero e SEPARADOR ("Figura 3.5 – Procurando
+# arquivos", "Figura 7.7: Documentacao"). "Figura 2.1. Pressione Tab" e
+# "Figura 4.3 mostra" sao o corpo citando a figura; "Exemplo 1:" costuma
+# abrir um paragrafo comum, e fica de fora.
+_RE_LEGENDA_FORTE = re.compile(
+    r"^\s*(?:figuras?|fig\.?|ilustra[cç][aã]o|esquemas?|diagramas?|mapas?|"
+    r"tabelas?|quadros?|gr[aá]ficos?|imagens?|fotos?|listagens?)"
+    r"\s*\.?\s*\d+(?:[.\-]\d+)*\s*[:–—\-]\s*\S", re.IGNORECASE)
+# A linha termina chamando a figura ("conforme ilustra a" | "Figura 2.1: ...").
+_RE_CHAMA_FIGURA = re.compile(
+    r"(?:^|\s)(?:a|as|na|nas|da|das|à|às|pela|pelas|o|os|no|nos|do|dos|ao|aos|"
+    r"pelo|pelos|e|ou|com|ver|veja|vide|em|de)\s*$", re.IGNORECASE)
+# Legenda que o conversor achatou no meio do paragrafo ("...e previsivel:
+# Figura 1.6: Resultado das nossas mudancas Nao se preocupe...").
+_RE_LEGENDA_NO_MEIO = re.compile(
+    r"(?:^|(?<=\s))(?:Figura|Tabela|Quadro|Gráfico|Listagem)\s+\d+(?:\.\d+)*:\s+"
+    r"(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ])")
+_PALAVRAS_DE_LIGACAO = frozenset(
+    "a o as os um uma uns umas de do da dos das em no na nos nas ao aos à às por "
+    "pelo pela pelos pelas para com sem sobre entre e ou que se como".split())
+
+
+def _fracao_italico(linha) -> float:
+    total = italico = 0
+    for span in linha.get("spans", []):
+        n = len(span.get("text", "").strip())
+        total += n
+        if span.get("flags", 0) & 2 or "italic" in span.get("font", "").lower() \
+                or "oblique" in span.get("font", "").lower():
+            italico += n
+    return italico / total if total else 0.0
+
+
+def _legenda_acabou(fim, proxima, x0_a, x1_a, x0_b, x1_b, italico_a, italico_b) -> bool:
+    """A legenda termina na linha `fim`, e `proxima` ja e outra coisa?
+
+    `fim`/`proxima` sao os textos; x0/x1, as margens das duas linhas (ou, em
+    `x1_b`, a margem direita do bloco). Legenda de varias linhas existe --
+    centrada ("...pai de CUSTOMER_ORDER, porque" | "CUSTOMER_ORDER depende
+    dela...") ou alinhada a esquerda -- e nao pode ser partida so porque a
+    segunda linha comeca com Maiuscula.
+    """
+    if _frase_interrompida(fim, proxima):
+        return False
+    if fim.rstrip().endswith((".", "!", "?")):
+        return True
+    centrada = abs((x0_a + x1_a) - (x0_b + x1_b)) <= 8 and abs(x0_a - x0_b) > 4
+    if centrada:
+        # Mesma coluna centrada: so acaba se a letra muda (legenda em
+        # italico, paragrafo em redondo).
+        return (italico_a > 0.6) != (italico_b > 0.6)
+    if abs(x0_a - x0_b) <= 4:
+        # Mesma margem: acabou se a linha ficou curta ("Figura 7.7:
+        # Documentacao no site da Mozilla" | "Repare que ele da uma breve").
+        return x1_a < x1_b - max(40.0, (x1_b - x0_b) * 0.15)
+    return True
+
+
+def _fim_da_legenda(texto) -> int:
+    """Onde acaba a legenda em "Figura 1.6: Legenda Frase seguinte...".
+
+    O conversor colou a legenda na frase que vinha depois dela, sem ponto no
+    meio. A frase nova comeca numa palavra com Maiuscula que nao e nome
+    proprio dentro da legenda: nome proprio e chamado por artigo ou
+    preposicao ("no Chrome", "da Mozilla") ou vem seguido de outro nome
+    ("Google Chrome"); comeco de frase e seguido de minuscula ("Repare
+    que") ou e ele mesmo artigo/preposicao ("No Firefox, clique").
+    Devolve len(texto) quando o texto inteiro e a legenda.
+    """
+    palavras = list(re.finditer(r"\S+", texto))
+    # palavras[0..1] = "Figura", "1.6:"; a legenda tem pelo menos duas palavras.
+    for i in range(4, len(palavras) - 2):
+        palavra = palavras[i].group()
+        if not (palavra[0].isupper() and (len(palavra) == 1 or palavra[1:2].islower()
+                                          or not palavra[1:2].isalpha())):
+            continue
+        anterior = palavras[i - 1].group()
+        if anterior[-1:] in ".!?":
+            return palavras[i].start()
+        if anterior.lower() in _PALAVRAS_DE_LIGACAO:
+            continue
+        seguinte = palavras[i + 1].group()
+        if palavra.lower().strip(",") in _PALAVRAS_DE_LIGACAO or seguinte[:1].islower():
+            return palavras[i].start()
+    return len(texto)
+
+
+def _separar_legenda(texto):
+    """(antes, legenda, depois) da primeira legenda achatada em `texto`.
+
+    None quando nao ha legenda ou quando ela esta sendo CITADA ("como mostra
+    a Figura 2: Ela..."), e nao impressa ali."""
+    for achado in _RE_LEGENDA_NO_MEIO.finditer(texto):
+        antes = texto[:achado.start()].rstrip()
+        if antes and _RE_CHAMA_FIGURA.search(antes):
+            continue
+        resto = texto[achado.start():]
+        fim = _fim_da_legenda(resto)
+        legenda = resto[:fim].strip()
+        if len(legenda) > 200:
+            continue
+        return antes, legenda, resto[fim:].strip()
+    return None
 _RE_ESPACOS = re.compile(r"[ \t ]+")
 
 
@@ -321,15 +450,18 @@ def _agrupar_caixas(itens, folga):
 _FLAGS_SEM_IMAGEM = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
 
 
-def _imagens_da_pagina(pagina) -> list:
+def _imagens_da_pagina(pagina, com_digest=True) -> list:
     """Geometria das imagens da pagina + impressao digital do conteudo.
 
     O `digest` (md5 dos pixels decodificados) separa a marca d'agua -- a MESMA
     imagem em toda pagina, ainda que recodificada -- das figuras de um livro
     que so tem o mesmo tamanho e posicao (capturas de tela de um tutorial).
     """
+    # O digest obriga o MuPDF a decodificar cada imagem (11 ms por pagina num
+    # livro escaneado): so vale a pena quando ha marca d'agua para comparar.
     try:
-        informacoes = pagina.get_image_info(hashes=True)
+        informacoes = (pagina.get_image_info(hashes=True) if com_digest
+                       else pagina.get_image_info())
     except Exception:
         try:
             informacoes = pagina.get_image_info()
@@ -359,6 +491,14 @@ def _marcar_legendas(blocos) -> None:
     isso ja e o corpo do capitulo, mesmo comecando com a palavra "Figura".
     """
     for indice, bloco in enumerate(blocos):
+        # Com numero e separador ("Figura 1.6: Resultado das mudancas") e
+        # legenda mesmo longe da figura: a imagem pode ter ficado na pagina
+        # vizinha, e o bloco curto nesse formato nunca e corpo de texto.
+        # (Centrada em duas linhas, a legenda chega aqui como "citacao".)
+        if (bloco.tipo in ("paragrafo", "nota", "citacao") and len(bloco.texto) <= 200
+                and _RE_LEGENDA_FORTE.match(bloco.texto)):
+            bloco.tipo = "legenda"
+            continue
         if bloco.tipo not in ("paragrafo", "nota"):
             continue
         if len(bloco.texto) > 300 or not _RE_LEGENDA.match(bloco.texto):
@@ -399,64 +539,169 @@ _RE_NOTA_COM_NUMERO = re.compile(r"^\s*(\d{1,2}|[*†‡]{1,3})[.)]?\s*(?=[^\W\d
                                  re.DOTALL)
 
 
-def _chamadas_de_nota(linha, tamanho_linha) -> list:
-    """[(prefixo, marca)] das chamadas de nota de uma linha.
+# Nota de rodape marcada com asterisco ("* Em italiano, os dias uteis...",
+# "** Ja discutimos..."): o asterisco no comeco da linha NAO e marcador de
+# lista. Exige letra (ou aspas) logo depois: "*/" e "* 2" ficam de fora.
+_RE_NOTA_ASTERISCO = re.compile(r"^\s*([*†‡]{1,3})\s*(?=[^\W\d_]|[\"'“‘«(])")
+# Numero miudo sem nota na pagina: expoente ("a2 + b2 = c2") ou indice
+# ("f3 = 2"). Os digitos elevados/rebaixados do Unicode dizem a mesma coisa
+# sem depender de formatacao -- e tem o mesmo comprimento do original.
+_SOBRESCRITOS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_SUBSCRITOS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
+
+
+def _chamadas_de_nota(linha, tamanho_linha, limite=0.78) -> list:
+    """[(prefixo, marca, sentido)] das chamadas de nota de uma linha.
 
     Chamada = numero (ou asterisco) colado a palavra anterior, sem espaco, e
     menor que o texto (o OCR nao marca sobrescrito; o tamanho denuncia) ou
     marcado como sobrescrito pelo PDF. O prefixo -- o fim da palavra antes
     dela -- e o que permite achar a chamada de novo depois que as linhas
-    viram um paragrafo."""
+    viram um paragrafo.
+
+    `sentido`: +1 elevado (chamada de nota, expoente), -1 rebaixado (indice:
+    "f3"), 0 quando o arquivo nao diz (camada de OCR: tudo na mesma linha de
+    base). Sai da linha de base do numero comparada a do texto antes dele."""
     saida = []
     anterior = ""
+    base_anterior = None
     for span in linha.get("spans", []):
         texto = span.get("text", "")
         if not texto:
             continue
         marca = texto.strip()
-        pequeno = (bool(span.get("flags", 0) & 1)
-                   or (tamanho_linha and span.get("size", 0) <= tamanho_linha * 0.78))
+        base = (span.get("origin") or (0.0, None))[1]
+        elevado = bool(span.get("flags", 0) & 1)
+        pequeno = (elevado
+                   or (tamanho_linha and span.get("size", 0) <= tamanho_linha * limite))
         if (marca and pequeno and _RE_MARCA_NOTA.fullmatch(marca)
-                and anterior and not anterior[-1].isspace() and not texto[0].isspace()
-                and (anterior[-1].isalpha() or anterior[-1] in ").,;:\"'”»")):
-            saida.append((anterior[-10:] + marca, marca))
+                and anterior and not anterior[-1].isspace() and not texto[0].isspace()):
+            sentido = 1 if elevado else 0
+            if base is not None and base_anterior is not None:
+                if base > base_anterior + 0.5:
+                    sentido = -1
+                elif base < base_anterior - 0.5:
+                    sentido = 1
+            apos_palavra = anterior[-1].isalpha() or anterior[-1] in ").,;:\"'”»"
+            # Depois de um NUMERO ("7 = 12 + 12 + 12 + 22" e 1² + 1² + 1² +
+            # 2²; "em 20103" e a chamada 3 depois do ano) so quando a linha
+            # de base prova que o digito SUBIU. Rebaixado depois de numero e
+            # o denominador de uma fracao composta ("7/10"), e fica.
+            if apos_palavra or (anterior[-1].isdigit() and sentido > 0 and marca.isdigit()):
+                saida.append((anterior[-10:] + marca, marca, sentido))
+        elif marca and base is not None:
+            base_anterior = base
         anterior += texto
     return saida
 
 
 def _localizar_chamadas(texto, chamadas) -> list:
-    """(inicio, fim, marca) de cada chamada no texto ja refluido."""
+    """(inicio, fim, marca, sentido) de cada chamada no texto ja refluido."""
     saida, cursor = [], 0
-    for prefixo, marca in chamadas:
+    for prefixo, marca, sentido in chamadas:
         alvo = _limpar(prefixo)
         if len(alvo) < len(marca) + 1:
             continue
-        posicao = texto.find(alvo, cursor)
+        # O prefixo pode comecar ANTES do cursor: em "f1 × f2 + f2 × f3" as
+        # chamadas ficam a menos de dez letras uma da outra, e procurando so
+        # dali em diante metade delas nao era achada. A MARCA e que tem de
+        # vir depois da anterior.
+        posicao = texto.find(alvo, max(0, cursor - (len(alvo) - len(marca))))
         if posicao < 0:
             continue
         fim = posicao + len(alvo)
         inicio = fim - len(marca)
-        if texto[inicio:fim] == marca:
-            saida.append((inicio, fim, marca))
+        if inicio >= cursor and texto[inicio:fim] == marca:
+            saida.append((inicio, fim, marca, sentido))
             cursor = fim
     return saida
 
 
-def _ligar_notas(blocos) -> None:
+def _notas_de_asterisco(blocos) -> None:
+    """Separa a nota de rodape com asterisco do item de lista com asterisco.
+
+    Dois casos, decididos olhando a pagina inteira:
+      * varias linhas seguidas em letra miuda, todas com "* " -- lista de
+        verdade dentro de um quadro, que `_montar_bloco_base` marcou como
+        nota pelo tamanho: volta a ser lista;
+      * "* Nota do tradutor..." no MESMO corpo do texto, sozinha, e com a
+        chamada ("palavra*") num bloco anterior da pagina: e nota, nao lista.
+    """
+    def marca_de(bloco):
+        achado = _RE_NOTA_ASTERISCO.match(bloco.texto or "")
+        return achado.group(1) if achado else None
+
+    marcas = [marca_de(b) if b.tipo in ("nota", "lista", "paragrafo") else None
+              for b in blocos]
+    # Tipos como chegaram: a troca de um item nao pode mudar a decisao do
+    # vizinho (o ultimo "* item" da lista ficaria sozinho como nota).
+    tipos = [b.tipo for b in blocos]
+    for i, bloco in enumerate(blocos):
+        marca = marcas[i]
+        if not marca:
+            continue
+        vizinhos = [j for j in (i - 1, i + 1) if 0 <= j < len(blocos)]
+        repetida = any(marcas[j] == marca and tipos[j] == tipos[i]
+                       for j in vizinhos)
+        if bloco.tipo == "nota":
+            if repetida and marca == "*":
+                bloco.tipo = "lista"
+            continue
+        if repetida:
+            continue
+        chamada = re.compile(r"(?<=[\w.,;:!?\"'”»)])" + re.escape(marca)
+                             + r"(?![\w*†‡])")
+        if any(b.tipo in ("paragrafo", "citacao", "lista") and b.texto
+               and chamada.search(b.texto) for b in blocos[:i]):
+            bloco.tipo = "nota"
+            bloco.mono = []
+
+
+def _ligar_notas(blocos) -> bool:
     """Troca a marca de cada chamada pelo texto da nota da MESMA pagina.
 
-    Chamada sem nota correspondente (expoente de formula, numero que so
-    parecia sobrescrito) e descartada: so vira link o que tem destino."""
+    Chamada sem nota correspondente nao vira link (so vira link o que tem
+    destino). Se o arquivo diz que o numero esta elevado ou rebaixado, ele
+    era expoente ou indice: "a2 + b2 = c2" volta a ser "a² + b² = c²" e
+    "f3 = 2", "f₃ = 2" -- colado como digito comum, lia-se "a2" e "f3".
+    Devolve se algum texto mudou."""
     textos = {}
     for bloco in blocos:
         if bloco.tipo == "nota" and bloco.texto:
             achado = _RE_NOTA_COM_NUMERO.match(bloco.texto)
             if achado:
                 textos.setdefault(achado.group(1), achado.group(2).strip())
+    mudou = False
     for bloco in blocos:
         if bloco.notas:
-            bloco.notas = [(ini, fim, textos[marca]) for ini, fim, marca in bloco.notas
-                           if marca in textos]
+            ligadas = []
+            for inicio, fim, marca, sentido in bloco.notas:
+                # Indice rebaixado nunca e chamada, mesmo havendo a nota "2".
+                if marca in textos and sentido >= 0:
+                    ligadas.append((inicio, fim, textos[marca]))
+                elif sentido and marca.isdigit():
+                    bloco.texto = (bloco.texto[:inicio]
+                                   + marca.translate(_SOBRESCRITOS if sentido > 0
+                                                     else _SUBSCRITOS)
+                                   + bloco.texto[fim:])
+                    mudou = True
+            bloco.notas = ligadas
+    # Chamada com asterisco ("...proibido pela Igreja.*"): vem no mesmo
+    # tamanho do texto, entao nao e achada pelo tamanho -- e procurada aqui,
+    # e so quando a pagina tem a nota com a mesma marca.
+    for marca, nota in textos.items():
+        if marca.isdigit():
+            continue
+        chamada = re.compile(r"(?<=[\w.,;:!?\"'”»)])" + re.escape(marca)
+                             + r"(?![\w*†‡])")
+        for bloco in blocos:
+            if bloco.tipo not in ("paragrafo", "citacao", "lista") or not bloco.texto:
+                continue
+            novas = [(m.start(), m.end(), nota) for m in chamada.finditer(bloco.texto)
+                     if not any(i < m.end() and m.start() < f for i, f, _t in bloco.notas)]
+            if novas:
+                bloco.notas = sorted(list(bloco.notas) + novas)
+    return mudou
 
 
 # ------------------------------------------------- correcao do texto do OCR
@@ -664,15 +909,24 @@ def _recorte(pagina):
 def _consertar(dados, pagina):
     """Aplica a tabela de ligaduras do EPUB paginado (ver pdf_service)."""
     try:
-        from services.pdf_service import tabela_de_texto
+        from services.pdf_service import consertar_texto, tabela_de_texto
         tabela = tabela_de_texto(pagina.parent)
     except Exception:
         tabela = None
     if tabela:
+        documento = pagina.parent
         for bloco in dados.get("blocks", []):
             for linha in bloco.get("lines", []):
+                anterior = ""
                 for span in linha.get("spans", []):
-                    span["text"] = span["text"].translate(tabela)
+                    span["text"] = consertar_texto(documento, span["text"], anterior)
+                    anterior = span["text"] or anterior
+    # EPUB e extraido com recorte infinito (ver _recorte) e o MuPDF devolve o
+    # tamanho DO RECORTE como tamanho da pagina: 4 bilhoes de pontos. Toda
+    # linha caia "na margem superior" e a analise do livro (titulos, listas,
+    # dialogo) ficava sem nenhuma linha para medir.
+    if (dados.get("height") or 0) > 1e6 or (dados.get("width") or 0) > 1e6:
+        dados["width"], dados["height"] = pagina.rect.width, pagina.rect.height
     return dados
 
 
@@ -742,6 +996,115 @@ _RE_PREFIXO_CODIGO = re.compile(
     r"(?:In|Out)\s*\[\d*\]:|>>>\s|\$\s+\w|from\s+\w+(?:\.\w+)*\s+import\s)")
 _RE_SO_PONTUACAO_CODIGO = re.compile(r"^[\"'`)\]};,+\s]{1,8}$")
 _RE_CHAMADA_OU_ATRIBUICAO = re.compile(r"^[\w.$\[\]]+\s*(?:=|\+=|-=|\+\+|--|\()")
+
+
+def _centro_dentro(bbox, caixa) -> bool:
+    if not bbox:
+        return False
+    cx, cy = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
+    return caixa[0] <= cx <= caixa[2] and caixa[1] <= cy <= caixa[3]
+
+
+def _dentro(bbox, caixa, minimo) -> bool:
+    """Pelo menos `minimo` da area de `bbox` esta dentro de `caixa`?"""
+    largura = min(bbox[2], caixa[2]) - max(bbox[0], caixa[0])
+    altura = min(bbox[3], caixa[3]) - max(bbox[1], caixa[1])
+    area = max(1e-6, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
+    return largura > 0 and altura > 0 and largura * altura / area >= minimo
+
+
+def _celulas_formam_tabela(linhas) -> bool:
+    """As celulas extraidas (lista de linhas) sao de uma tabela de verdade?
+
+    Pelo menos duas colunas com conteudo na maioria das linhas e a maior
+    parte das celulas preenchida. Primeira coluna so de numeros e a
+    numeracao de linhas de uma listagem de codigo, nao uma tabela.
+    """
+    def cheia(celula):
+        return bool(celula and str(celula).strip())
+
+    linhas = [l for l in (linhas or []) if l]
+    if len(linhas) == 1:
+        # Tabela partida entre duas paginas: so o cabecalho coube nesta.
+        return len(linhas[0]) >= 3 and all(cheia(c) for c in linhas[0])
+    if len(linhas) < 2:
+        return False
+    colunas = max(len(l) for l in linhas)
+    if colunas < 2:
+        return False
+
+    total = sum(len(l) for l in linhas)
+    if sum(1 for l in linhas for c in l if cheia(c)) < total * 0.6:
+        return False
+    com_conteudo = sum(
+        1 for j in range(colunas)
+        if sum(1 for l in linhas if j < len(l) and cheia(l[j])) >= len(linhas) * 0.5)
+    if com_conteudo < 2:
+        return False
+    primeira = [str(l[0]).replace(" ", "").replace(chr(10), "") for l in linhas if cheia(l[0])]
+    if primeira and sum(1 for p in primeira if p.isdigit()) >= len(primeira) * 0.6:
+        return False
+    return True
+
+
+def _sem_o_texto_das_tabelas(blocos_texto, tabelas) -> list:
+    """Tira dos blocos as linhas que estao dentro de alguma tabela."""
+    saida = []
+    for bloco in blocos_texto:
+        linhas = [l for l in bloco.get("lines", [])
+                  if not any(_centro_dentro(l.get("bbox"), caixa) for caixa in tabelas)]
+        if len(linhas) == len(bloco.get("lines", [])):
+            saida.append(bloco)
+        elif linhas:
+            novo = dict(bloco)
+            novo["lines"] = linhas
+            novo["bbox"] = (min(l["bbox"][0] for l in linhas), min(l["bbox"][1] for l in linhas),
+                            max(l["bbox"][2] for l in linhas), max(l["bbox"][3] for l in linhas))
+            saida.append(novo)
+    return saida
+
+
+_RE_COMENTARIO_DE_CODIGO = re.compile(r"^(?://|/\*|\*/|\*\s|<!--|-->|#\s)")
+
+
+def _linhas_sao_codigo(linhas) -> bool:
+    """A maioria das linhas do grupo e codigo (ou comentario de codigo)?"""
+    textos = [l["texto"].strip() for l in linhas if l["texto"].strip()]
+    if not textos:
+        return False
+    codigo = sum(1 for t in textos
+                 if _parece_linha_de_codigo(t) or _RE_COMENTARIO_DE_CODIGO.match(t))
+    if len(textos) == 1:
+        return codigo == 1 and not _RE_SO_PONTUACAO_CODIGO.match(textos[0])
+    return codigo / len(textos) >= 0.6
+
+
+def _unir_codigo_em_letra_menor(blocos):
+    """Junta os pedacos seguidos de uma listagem em letra menor e devolve o
+    recuo de cada linha (pela posicao dela na pagina: 2 espacos por nivel).
+
+    O conversor entrega a listagem em varios blocos ("<script>" | "var nome
+    = ...; alert(...);" | "</script>"); cada um virava uma caixa de codigo.
+    """
+    saida = []
+    for bloco in blocos:
+        linhas = getattr(bloco, "linhas_menores", None)
+        anterior = saida[-1] if saida else None
+        if linhas and anterior is not None and getattr(anterior, "linhas_menores", None):
+            anterior.linhas_menores = anterior.linhas_menores + linhas
+            continue
+        saida.append(bloco)
+    for bloco in saida:
+        linhas = getattr(bloco, "linhas_menores", None)
+        if not linhas:
+            continue
+        margem = min(x0 for x0, _t, _s in linhas)
+        partes = []
+        for x0, texto, tamanho in linhas:
+            passo = max(3.0, (tamanho or 8.0) * 0.67)       # ~1 nivel = 2 espacos
+            partes.append("  " * int(round((x0 - margem) / (passo * 2))) + texto)
+        bloco.texto = "\n".join(partes)
+    return saida
 
 
 def _parece_linha_de_codigo(texto) -> bool:
@@ -947,6 +1310,20 @@ def _formatar_codigo(codigo):
 
 
 _RE_NUM_SECAO = re.compile(r"^\d{1,2}(?:\.\d{1,3})+\.?$")
+# Item do sumario impresso como o extrator o entrega, em linhas separadas:
+# "3.4" | "Trabalhe com dados capturados . . . ." | [". . . ."] | "40".
+_RE_ITEM_DE_SUMARIO = re.compile(
+    r"^(\d{1,2}\.\d{1,2})[ \t]*\n([^\n]{6,160})\n(?:[. \t…]+\n)?[ \t]*\d{1,4}[ \t]*$",
+    re.MULTILINE)
+_RE_PONTILHADO_FINAL = re.compile(r"\s*(?:(?:\.\s?){3,}|…{2,}).*$")
+# Pontilhado que liga o titulo ao numero da pagina no sumario impresso.
+_RE_PONTILHADO = re.compile(r"(?:\.\s){4,}|\.{5,}|…{2,}")
+
+
+def _eh_numero_solto(texto) -> bool:
+    """Linha que e so um numero de pagina ("85") ou de secao ("7.6")."""
+    texto = texto.strip()
+    return bool(_RE_LINHA_SO_NUMERO.match(texto) or _RE_NUM_SECAO.match(texto))
 _RE_FIM_PAGINA_SUMARIO = re.compile(r"[^\W\d_][\s.…]+\d{1,4}\s*$")
 _RE_INICIO_SECAO = re.compile(r"^\s*\d{1,2}(?:\.\d{1,2})+\.?\s+[^\W\d_]")
 # Nota de rodape: numero de chamada e texto ("1 Disponivel em: ...").
@@ -1158,6 +1535,10 @@ class MotorReflow:
         # paragrafos nelas): ver _sondar_escaneado.
         self.escaneado_com_texto = False
         self._amostra_ocr = ""
+        # Livro de texto NATIVO: quase toda pagina amostrada traz texto de
+        # verdade. Nele, pagina sem texto e capa ou ilustracao de pagina
+        # inteira, nao digitalizacao (ver _extrair).
+        self.texto_nativo = False
         # Livro escaneado que JA traz o texto reconhecido (ABBYY FineReader,
         # Acrobat, OCRmyPDF): foto da pagina inteira + camada de texto por
         # baixo. Cada linha e um bloco e o tamanho da letra oscila palavra a
@@ -1187,13 +1568,38 @@ class MotorReflow:
         self.fracao_duas_colunas = 0.0
         self.titulos_por_pagina = 0.0
         self.fracao_linhas_lista = 0.0
+        # Livro com dialogo: linha que comeca com travessao e fala, nao lista.
+        self.travessao_dialogo = False
         self.fracao_passos = 0.0
         self.avisos_por_pagina = 0.0
         self.fracao_simbolos_mat = 0.0
         self.chars_por_pagina = 0.0
         self._votos_lingua = Counter()
         self._cache = {}
-        self._analisar()
+        # A analise so depende do arquivo e do motor: feita uma vez, fica
+        # guardada e a proxima abertura do livro e imediata.
+        if not self._restaurar_analise():
+            self._analisar()
+            self._guardar_analise()
+
+    # O que NAO e resultado da analise: o documento e as paginas ja montadas.
+    _FORA_DA_ANALISE = ("doc", "_cache")
+
+    def _restaurar_analise(self) -> bool:
+        from services import analise_cache
+        estado = analise_cache.ler(self.doc, self.ocr_ativo)
+        if not estado:
+            return False
+        for nome, valor in estado.items():
+            if nome not in self._FORA_DA_ANALISE:
+                setattr(self, nome, valor)
+        return True
+
+    def _guardar_analise(self):
+        from services import analise_cache
+        analise_cache.gravar(self.doc, self.ocr_ativo,
+                             {nome: valor for nome, valor in vars(self).items()
+                              if nome not in self._FORA_DA_ANALISE})
 
     @property
     def linguagem_dominante(self):
@@ -1351,6 +1757,7 @@ class MotorReflow:
         # Camada de OCR: pagina = uma foto que cobre tudo + texto, e linhas em
         # que o tamanho das palavras oscila.
         paginas_foto_com_texto = 0
+        paginas_com_texto = 0
         linhas_medidas = linhas_oscilando = 0
         pesos_fonte = Counter()
         tamanhos_por_fonte = Counter()
@@ -1389,6 +1796,8 @@ class MotorReflow:
                     for l in b.get("lines", []) for s in l.get("spans", [])) >= 80:
                 paginas_foto_com_texto += 1
             blocos_txt = [b for b in dados.get("blocks", []) if b.get("type") == 0]
+            if sum(_chars_do_bloco(b) for b in blocos_txt) >= _MIN_CHARS_PAGINA:
+                paginas_com_texto += 1
             if _layout_em_colunas(blocos_txt, largura_pag):
                 paginas_duas_colunas += 1
 
@@ -1465,6 +1874,8 @@ class MotorReflow:
             produtor = f"{meta.get('producer', '')} {meta.get('creator', '')}".lower()
             oscilam = linhas_medidas >= 20 and linhas_oscilando / linhas_medidas >= 0.25
             self.camada_ocr = oscilam or any(p in produtor for p in _PRODUTORES_OCR)
+        self.texto_nativo = (not self.camada_ocr and paginas_validas >= 4
+                             and paginas_com_texto >= paginas_validas * 0.7)
         if pesos_fonte:
             self.fonte_corpo = pesos_fonte.most_common(1)[0][0]
         if self.camada_ocr:
@@ -1586,8 +1997,13 @@ class MotorReflow:
                                    and not _RE_AVISO.match(txt))))
             self.titulos_por_pagina = titulos / paginas_validas
             total_linhas = len(linhas_info)
+            # Romance: as falas comecam com travessao. Contadas como lista,
+            # 65% dos blocos de um livro inteiro saiam como item de lista.
+            falas = sum(1 for _t, _n, txt, _ti in linhas_info if _RE_TRAVESSAO.match(txt))
+            self.travessao_dialogo = falas >= 8 and falas / total_linhas >= 0.02
             self.fracao_linhas_lista = sum(
-                1 for _t, _n, txt, _ti in linhas_info if _RE_MARCADOR.match(txt)) / total_linhas
+                1 for _t, _n, txt, _ti in linhas_info
+                if self._marcador(txt)) / total_linhas
             self.fracao_passos = sum(
                 1 for _t, _n, txt, _ti in linhas_info if _RE_PASSO.match(txt)) / total_linhas
             self.avisos_por_pagina = sum(
@@ -1608,7 +2024,9 @@ class MotorReflow:
         if numero in self._cache:
             return self._cache[numero]
         resultado = self._extrair(numero)
-        _ligar_notas(resultado.blocos)
+        _notas_de_asterisco(resultado.blocos)
+        if _ligar_notas(resultado.blocos):
+            resultado.texto_puro = "\n\n".join(b.texto for b in resultado.blocos if b.texto)
         # Cache curto: paginas vizinhas sao as unicas com chance de reuso.
         if len(self._cache) > 12:
             self._cache.clear()
@@ -1643,7 +2061,7 @@ class MotorReflow:
                 bloco["lines"] = [l for l in bloco["lines"]
                                   if abs((l.get("dir") or (1.0, 0.0))[0]) >= 0.5]
             blocos_texto = [b for b in blocos_texto if b["lines"]]
-        blocos_imagem = _imagens_da_pagina(pagina)
+        blocos_imagem = _imagens_da_pagina(pagina, bool(self.imagens_recorrentes))
 
         chars = sum(len(_texto_da_linha(l)) for b in blocos_texto for l in b.get("lines", []))
 
@@ -1715,6 +2133,15 @@ class MotorReflow:
                         # quadrinho -- a imagem original e mais fiel.
                         if len(texto) < _MIN_CHARS_PAGINA or not ocr.parece_texto(texto):
                             reconhecidos = []
+                        # Livro de texto nativo: a pagina sem texto e a capa,
+                        # a folha de rosto desenhada ou a arte de abertura de
+                        # parte. O OCR lia o letreiro ("COMPETENTE O
+                        # suncltNTt", "PARTE VI HOMO MUNDO, VELHO") e trocava a
+                        # capa por tres titulos de lixo. So uma pagina CHEIA
+                        # de texto reconhecido (uma carta escaneada no meio
+                        # do livro) continua virando texto.
+                        elif self.texto_nativo and len(texto) < _MIN_CHARS_OCR_EM_NATIVO:
+                            reconhecidos = []
                 except Exception:
                     reconhecidos = []
                 if reconhecidos:
@@ -1727,10 +2154,13 @@ class MotorReflow:
                     resultado.texto_puro = texto
                     resultado.palavras = len(texto.split())
                     return resultado
-            resultado.blocos.append(Bloco(
-                "aviso",
-                "Página sem texto selecionável (imagem ou digitalização). Exibindo o original."
-            ))
+            # No livro nativo a capa e so a capa: o aviso de "pagina sem
+            # texto" em cima de cada ilustracao de abertura era ruido.
+            if not self.texto_nativo:
+                resultado.blocos.append(Bloco(
+                    "aviso",
+                    "Página sem texto selecionável (imagem ou digitalização). Exibindo o original."
+                ))
             imagem = self._renderizar_pagina(pagina)
             if imagem:
                 resultado.blocos.append(imagem)
@@ -1739,8 +2169,17 @@ class MotorReflow:
         # As figuras entram na fila JUNTO com o texto e sao ordenadas pela
         # mesma geometria -- e o que faz a ilustracao cair onde o autor a
         # colocou, em vez de num amontoado no rodape da pagina.
+        # Tabela de verdade (com grade) entra como recorte da pagina: as
+        # celulas, lidas como texto corrido, viravam frases embaralhadas.
+        tabelas = self._tabelas_da_pagina(pagina, blocos_texto)
+        if tabelas:
+            blocos_texto = _sem_o_texto_das_tabelas(blocos_texto, tabelas)
         figuras = self._figuras_da_pagina(pagina, blocos_imagem, blocos_texto,
                                           largura, altura)
+        if tabelas:
+            # O desenho da grade nao e tambem uma figura.
+            figuras = [f for f in figuras
+                       if not any(_dentro(f["bbox"], caixa, 0.5) for caixa in tabelas)]
         engolidos = set()
         for figura in figuras:
             engolidos.update(id(b) for b in figura["consumidos"])
@@ -1748,6 +2187,7 @@ class MotorReflow:
         fila = [(b["bbox"], ("texto", b)) for b in blocos_texto
                 if id(b) not in engolidos]
         fila += [(f["bbox"], ("figura", f)) for f in figuras]
+        fila += [(caixa, ("tabela", caixa)) for caixa in tabelas]
 
         duas_colunas = self._duas_colunas(blocos_texto, largura)
         paragrafos = []
@@ -1758,6 +2198,11 @@ class MotorReflow:
                 figura = self._rasterizar(pagina, item["bbox"])
                 if figura is not None:
                     paragrafos.append(figura)
+                continue
+            if especie == "tabela":
+                recorte = self._recortar(pagina, item)
+                if recorte is not None:
+                    paragrafos.append(recorte)
                 continue
 
             bloco = item
@@ -1779,14 +2224,165 @@ class MotorReflow:
         if self.camada_ocr:
             _unificar_citacoes(paragrafos)
         paragrafos = _limpar_numeracao_de_codigo(paragrafos)
+        paragrafos = _unir_codigo_em_letra_menor(paragrafos)
         if self.corpo_negrito or self.codigo_por_conteudo:
+            self._pagina_em_estrutura = numero
             paragrafos = self._estrutura_por_conteudo(paragrafos)
         resultado.blocos = paragrafos
         resultado.texto_puro = "\n\n".join(b.texto for b in paragrafos if b.texto)
         resultado.palavras = len(resultado.texto_puro.split())
         return resultado
 
+    # ------------------------------------------------------------- tabelas
+    def _tabelas_da_pagina(self, pagina, blocos_texto) -> list:
+        """Caixas (x0, y0, x1, y1) das tabelas com grade desta pagina.
+
+        So procura em pagina com reguas horizontais (o localizador de tabelas
+        do MuPDF custa dezenas de ms; a maioria das paginas nao tem regua
+        nenhuma). E so aceita o que e tabela mesmo: a caixa de codigo com
+        borda tambem "tem grade" -- uma coluna de numeros de linha e outra
+        com o codigo --, e viraria imagem, perdendo busca, grifo e realce.
+        """
+        try:
+            desenhos = pagina.get_drawings()
+        except Exception:
+            return []
+        if not desenhos or len(desenhos) > _MAX_TRACOS:
+            return []
+        reguas = sum(1 for d in desenhos if d.get("rect") is not None
+                     and d["rect"].width > 60 and d["rect"].height < 3)
+        if reguas < 3:
+            return []
+        try:
+            achadas = pagina.find_tables().tables
+        except Exception:
+            return []
+        caixas = []
+        for tabela in achadas:
+            try:
+                if tabela.col_count < 2:
+                    continue
+                linhas = tabela.extract()
+                caixa = tuple(float(v) for v in tabela.bbox)
+            except Exception:
+                continue
+            if _celulas_formam_tabela(linhas) and not self._texto_e_codigo(blocos_texto, caixa):
+                caixas.append(caixa)
+        return caixas
+
+    @staticmethod
+    def _texto_e_codigo(blocos_texto, caixa) -> bool:
+        """O texto dentro da caixa e quase todo em fonte de maquina?"""
+        mono = total = 0
+        for bloco in blocos_texto:
+            for linha in bloco.get("lines", []):
+                if not _centro_dentro(linha.get("bbox"), caixa):
+                    continue
+                for span in linha.get("spans", []):
+                    tamanho = len(span.get("text", "").strip())
+                    total += tamanho
+                    if _eh_mono(span):
+                        mono += tamanho
+        return total > 0 and mono / total > 0.7
+
     # --------------------------------------------- estrutura pelo conteudo
+    def _titulo_pelo_cabecalho(self, numero_secao, comeco):
+        """Titulo da secao `numero_secao` ("3.6"), sabendo que o paragrafo
+        seguinte (`comeco`) abre com ele. Vem do cabecalho corrido das
+        paginas da secao: "3.6. Descubra quantos dias... Casa do Codigo".
+        O titulo e o trecho que o cabecalho e o paragrafo tem em comum."""
+        padrao = re.compile(r"^\s*" + re.escape(numero_secao) + r"\.\s+(\S.{2,140})$",
+                            re.MULTILINE)
+        atual = getattr(self, "_pagina_em_estrutura", None)
+        if atual is None:
+            return ""
+        for numero in range(atual, min(len(self.doc), atual + 4)):
+            try:
+                bruto = _limpar(self.doc.load_page(numero).get_text())
+            except Exception:
+                continue
+            for achado in padrao.finditer(bruto):
+                cabecalho = achado.group(1).strip()
+                comum = 0
+                while (comum < min(len(cabecalho), len(comeco))
+                       and cabecalho[comum] == comeco[comum]):
+                    comum += 1
+                # Recua ate o fim de uma palavra inteira nos dois textos.
+                while comum and not ((comum == len(cabecalho) or cabecalho[comum] == " ")
+                                     and (comum == len(comeco) or comeco[comum] == " ")):
+                    comum -= 1
+                nome = cabecalho[:comum].strip()
+                if len(nome) >= 8 and len(cabecalho[comum:].split()) <= 4:
+                    return nome
+        return ""
+
+    def _titulos_do_sumario(self) -> dict:
+        """{"3.4": "Trabalhe com dados capturados..."} do sumario impresso.
+
+        Segunda fonte do titulo de uma secao, para o livro cujo cabecalho
+        corrido traz o capitulo e nao a secao. Lido uma vez, das primeiras
+        paginas (e onde o sumario fica).
+        """
+        mapa = getattr(self, "_titulos_sumario", None)
+        if mapa is None:
+            mapa = {}
+            self._paginas_de_sumario = set()
+            for numero in range(min(len(self.doc), 24)):
+                try:
+                    bruto = _limpar(self.doc.load_page(numero).get_text())
+                except Exception:
+                    continue
+                itens = 0
+                for achado in _RE_ITEM_DE_SUMARIO.finditer(bruto):
+                    itens += 1
+                    nome = _RE_PONTILHADO_FINAL.sub("", achado.group(2)).strip()
+                    if len(nome) >= 8:
+                        mapa.setdefault(achado.group(1), nome)
+                if itens >= 3:
+                    self._paginas_de_sumario.add(numero)
+            self._titulos_sumario = mapa
+        return mapa
+
+    def _no_sumario_impresso(self) -> bool:
+        """A pagina em montagem e do proprio sumario impresso? Ali "3.5" +
+        titulo e uma linha do sumario, nao a abertura de uma secao."""
+        self._titulos_do_sumario()
+        return getattr(self, "_pagina_em_estrutura", None) in self._paginas_de_sumario
+
+    def _titulo_pelo_sumario(self, numero_secao, comeco):
+        """Titulo da secao segundo o sumario impresso, se o paragrafo
+        seguinte (`comeco`) abre mesmo com ele."""
+        nome = self._titulos_do_sumario().get(numero_secao.rstrip("."))
+        if self._no_sumario_impresso():
+            return ""
+        if nome and comeco.startswith(nome) and (
+                len(comeco) == len(nome) or comeco[len(nome)] == " "):
+            return nome
+        return ""
+
+    def _tirar_titulo_da_pagina_anterior(self, blocos):
+        """A pagina anterior acabou no numero de uma secao ("4.3") e o titulo
+        dela abre esta: o titulo ja saiu la, completo, e aqui sobra so o
+        paragrafo."""
+        atual = getattr(self, "_pagina_em_estrutura", None)
+        primeiro = next((b for b in blocos[:2] if b.tipo == "paragrafo" and b.texto), None)
+        if not atual or primeiro is None:
+            return
+        comeco = primeiro.texto.lstrip()
+        candidatos = [(numero, nome) for numero, nome in self._titulos_do_sumario().items()
+                      if comeco.startswith(nome + " ")]
+        if not candidatos:
+            return
+        try:
+            anterior = _limpar(self.doc.load_page(atual - 1).get_text())
+        except Exception:
+            return
+        ultimas = [l.strip().rstrip(".") for l in anterior.splitlines() if l.strip()][-8:]
+        for numero, nome in candidatos:
+            if numero in ultimas:
+                primeiro.texto = comeco[len(nome):].lstrip()
+                return
+
     def _estrutura_por_conteudo(self, blocos):
         """Reconstroi titulos, codigo e palavras de um livro sem estrutura.
 
@@ -1801,11 +2397,15 @@ class MotorReflow:
         def curto(bloco):
             return (bloco is not None and bloco.tipo in ("paragrafo", "titulo")
                     and bloco.texto and len(bloco.texto) <= 90
-                    and not bloco.texto.rstrip().endswith("."))
+                    and not bloco.texto.rstrip().endswith(".")
+                    and not _RE_PONTILHADO.search(bloco.texto))
 
         def eh_codigo(bloco):
             return (bloco.tipo in ("paragrafo", "titulo", "lista") and bloco.texto
                     and _parece_linha_de_codigo(bloco.texto))
+
+        if self.corpo_negrito:
+            self._tirar_titulo_da_pagina_anterior(blocos)
 
         saida = []
         i = 0
@@ -1813,6 +2413,29 @@ class MotorReflow:
             bloco = blocos[i]
             texto = (bloco.texto or "").strip()
             seguinte = blocos[i + 1] if i + 1 < len(blocos) else None
+            # Cabecalho corrido ANTES de qualquer leitura do texto: "1.1.
+            # Converse com seu navegador Casa do Codigo" tem cara de titulo
+            # numerado, e virava um -- repetido a cada pagina da secao.
+            sem_cabecalho = False
+            if (self.corpo_negrito and self.recorrentes_corpo and texto
+                    and bloco.tipo in ("paragrafo", "titulo")):
+                limpo = self._tirar_cabecalho_colado(texto)
+                if not limpo:
+                    i += 1
+                    continue
+                if limpo != texto:
+                    bloco.texto = texto = limpo
+                sem_cabecalho = True
+            # Entrada de sumario impresso ("2.2" | "Trabalhe com numeros . . .
+            # 18"): numero e titulo voltam para a mesma linha, sem virar
+            # titulo de secao no meio do sumario.
+            if (self.corpo_negrito and bloco.tipo == "paragrafo" and _RE_NUM_SECAO.match(texto)
+                    and seguinte is not None and seguinte.tipo == "paragrafo"
+                    and (_RE_PONTILHADO.search(seguinte.texto or "")
+                         or self._no_sumario_impresso())):
+                seguinte.texto = texto + " " + seguinte.texto.strip()
+                i += 1
+                continue
             if (self.corpo_negrito and bloco.tipo in ("paragrafo", "titulo")
                     and (_RE_NUM_SECAO.match(texto) or _RE_CAPITULO.match(texto))):
                 nivel = 1 if _RE_CAPITULO.match(texto) else 2
@@ -1824,6 +2447,27 @@ class MotorReflow:
                     if curto(resto) and resto.texto[:1].islower():
                         titulo += " " + resto.texto.strip()
                         j += 1
+                elif (nivel == 2 and seguinte is not None and seguinte.tipo == "paragrafo"
+                        and seguinte.texto):
+                    # O conversor pos o titulo na MESMA linha do paragrafo
+                    # ("3.6" | "Descubra quantos dias... O prompt pode..."):
+                    # so o cabecalho corrido ("3.6. Descubra quantos dias...
+                    # Casa do Codigo") diz onde o titulo acaba.
+                    comeco = seguinte.texto.lstrip()
+                    nome = (self._titulo_pelo_cabecalho(titulo, comeco)
+                            or self._titulo_pelo_sumario(titulo, comeco))
+                    if nome and seguinte.texto.lstrip().startswith(nome):
+                        titulo += " " + nome
+                        seguinte.texto = seguinte.texto.lstrip()[len(nome):].lstrip()
+                        if not seguinte.texto:
+                            j += 1
+                elif nivel == 2 and seguinte is None:
+                    # O numero ficou na ultima linha da pagina e o titulo abre
+                    # a seguinte: o sumario impresso diz qual e (e a pagina
+                    # seguinte o tira do comeco do paragrafo).
+                    nome = self._titulos_do_sumario().get(titulo)
+                    if nome and not self._no_sumario_impresso():
+                        titulo += " " + nome
                 saida.append(Bloco("titulo", titulo, nivel=nivel))
                 i = j
                 continue
@@ -1843,7 +2487,8 @@ class MotorReflow:
                     saida.append(Bloco("codigo", "\n".join(linhas)))
                     i = j
                     continue
-            if self.corpo_negrito and bloco.tipo == "paragrafo":
+            if (self.corpo_negrito and bloco.tipo == "paragrafo"
+                    and not _RE_PONTILHADO.search(texto)):
                 titulo, resto = _separar_titulo_numerado(texto)
                 if titulo:
                     saida.append(Bloco("titulo", titulo, nivel=2))
@@ -1851,6 +2496,26 @@ class MotorReflow:
                         i += 1
                         continue
                     bloco.texto = resto
+            # Legenda achatada dentro do paragrafo ("...e previsivel: Figura
+            # 1.6: Resultado das nossas mudancas Nao se preocupe com..."):
+            # sai como legenda, entre o que vinha antes e o que vem depois.
+            if self.corpo_negrito and bloco.tipo in ("paragrafo", "legenda") and bloco.texto:
+                partes = _separar_legenda(bloco.texto)
+                if partes and bloco.tipo == "legenda" and not partes[0] and not partes[2]:
+                    partes = None           # ja e so a legenda
+                if partes:
+                    bloco.tipo = "paragrafo"
+                    antes, legenda, depois = partes
+                    antes = self._tirar_cabecalho_colado(antes) if antes else ""
+                    if antes:
+                        saida.append(Bloco("paragrafo", self._desfazer_hifen_interno(antes)
+                                           if "-" in antes else antes))
+                    saida.append(Bloco("legenda", legenda))
+                    if not depois:
+                        i += 1
+                        continue
+                    bloco.texto = depois
+                    bloco.mono = []
             if self.codigo_por_conteudo and bloco.tipo == "paragrafo" and bloco.texto:
                 partes = _separar_codigo_do_texto(bloco.texto)
                 if partes:
@@ -1862,7 +2527,8 @@ class MotorReflow:
                     bloco.texto = resto
             if self.corpo_negrito and bloco.tipo in ("paragrafo", "citacao", "lista") \
                     and bloco.texto:
-                bloco.texto = self._tirar_cabecalho_colado(bloco.texto)
+                if not sem_cabecalho:
+                    bloco.texto = self._tirar_cabecalho_colado(bloco.texto)
                 if not bloco.texto:
                     i += 1
                     continue
@@ -1901,7 +2567,10 @@ class MotorReflow:
                 continue
             fim = achado.end()
             # Paragrafo curto terminando na frase: e o cabecalho inteiro.
-            if len(texto) <= 170 and not texto[fim:].strip(" .,;:"):
+            # ("Veja outros livros na Casa do Codigo." e mencao, e fica.)
+            if (len(texto) <= 170 and not texto[fim:].strip(" .,;:")
+                    and not re.search(r"(?:^|\s)" + _CHAMA_NOME + "$",
+                                      texto[:achado.start()], re.IGNORECASE)):
                 return ""
             # Marca d'agua com e-mail logo depois: sai junto.
             seguinte = re.match(r"\s*\S*@\S+", texto[fim:])
@@ -1913,8 +2582,18 @@ class MotorReflow:
             texto = re.sub(r"\d+(?:\.\d+)+\.\s+[^.!?]{3,90}?\s+" + padrao.pattern,
                            " ", texto, flags=re.IGNORECASE)
             # No meio da frase: sai a frase repetida.
-            texto = re.sub(padrao.pattern + r"(?=\s+[a-zà-ÿ])", " ", texto,
+            # (?-i:...): a letra seguinte tem de ser MINUSCULA de verdade. Com
+            # o IGNORECASE valendo tambem ali, "O Casa do Codigo Futebol
+            # Clube completou" perdia o nome do clube.
+            texto = re.sub(padrao.pattern + r"(?=\s+(?-i:[a-zà-ÿ]))", " ", texto,
                            flags=re.IGNORECASE)
+            # Seguido de maiuscula ("Casa do Codigo Ha a tecla...", "Faca
+            # tabuadas Casa do Codigo Nesse momento"): sai tambem, menos quando
+            # um artigo ou preposicao o chama ("livros da Casa do Codigo
+            # Editora") -- ai e mencao de verdade.
+            texto = re.sub(r"(?<![\wÀ-ÿ])(?!" + _CHAMA_NOME + r")([\wÀ-ÿ.:;,!?\"”)-]*\s+|^)"
+                           + padrao.pattern + r"(?=\s+[A-ZÀ-Ý])",
+                           lambda m: m.group(1) or " ", texto, flags=re.IGNORECASE)
         return re.sub(r"\s{2,}", " ", texto).strip()
 
     def _varrer_livro_inteiro(self):
@@ -1930,7 +2609,7 @@ class MotorReflow:
         palavras com hifen), usado para desfazer hifens de quebra de linha.
         """
         from collections import defaultdict
-        from services.pdf_service import tabela_de_texto
+        from services.pdf_service import consertar_texto, tabela_de_texto
         tabela = tabela_de_texto(self.doc)
         paginas = defaultdict(list)
         palavras, hifenizadas = Counter(), Counter()
@@ -1940,7 +2619,7 @@ class MotorReflow:
             except Exception:
                 continue
             if tabela:
-                bruto = bruto.translate(tabela)
+                bruto = consertar_texto(self.doc, bruto)
             vistas = set()
             for linha in bruto.split("\n"):
                 linha = linha.strip()
@@ -1957,6 +2636,7 @@ class MotorReflow:
             if (len(onde) >= 3 and len(assinatura.split()) >= 2
                     and not assinatura.endswith((".", "?", "!", ":"))
                     and not _RE_ROTULO_DE_SECAO.match(assinatura)
+                    and not _RE_ASSINATURA_DE_CODIGO.search(assinatura)
                     and len(onde) / (onde[-1] - onde[0] + 1) >= 0.3):
                 self.recorrentes_corpo.add(assinatura)
         self._re_cabecalhos = None
@@ -2045,6 +2725,23 @@ class MotorReflow:
         ultima, primeira = linhas_a[-1], linhas_b[0]
         if self.camada_ocr:
             return self._continua_ocr(linhas_a, ultima, primeira)
+        # Legenda de figura num bloco proprio ("Figura 3.5 – Procurando e
+        # abrindo arquivos." centrada, e o paragrafo logo abaixo): unida ao
+        # paragrafo, a legenda virava o comeco dele. So continua quando a
+        # frase claramente continua, ou na segunda linha de uma legenda
+        # centrada.
+        legenda_a = _texto_da_linha(linhas_a[0])
+        legenda_b = _texto_da_linha(primeira)
+        fim_a = _texto_da_linha(ultima).rstrip()
+        if (len(linhas_a) <= 3 and _RE_LEGENDA_FORTE.match(legenda_a)
+                and _legenda_acabou(fim_a, legenda_b, ultima["bbox"][0], ultima["bbox"][2],
+                                    primeira["bbox"][0], primeira["bbox"][2],
+                                    _fracao_italico(ultima), _fracao_italico(primeira))):
+            return False
+        # ... e a legenda que vem DEPOIS de outro bloco, salvo quando o bloco
+        # termina chamando a figura ("conforme ilustra a" | "Figura 2.1: ...").
+        if _RE_LEGENDA_FORTE.match(legenda_b) and not _RE_CHAMA_FIGURA.search(fim_a):
+            return False
         ta, _na, ma = _metricas_da_linha(ultima)
         tb, _nb, mb = _metricas_da_linha(primeira)
         # Codigo fica de fora: ali a quebra de linha e conteudo. Excecao: uma
@@ -2079,6 +2776,11 @@ class MotorReflow:
         # ("...dois cliques nele. O" | "navegador deve abrir...").
         texto_a = _texto_da_linha(ultima).rstrip()
         texto_b = _texto_da_linha(primeira).lstrip()
+        # Dialogo: bloco que abre com travessao depois de uma frase fechada
+        # e outra fala (ou a narracao que acabou) -- nunca continuacao.
+        if (self.travessao_dialogo and _RE_TRAVESSAO.match(texto_b)
+                and texto_a[-1:] in ".!?…:\"”»"):
+            return False
         if (_frase_interrompida(texto_a, texto_b)
                 and abs(primeira["bbox"][0] - min(l["bbox"][0] for l in linhas_a)) <= 3
                 and -altura * 0.5 <= yb0 - ya1 <= altura * 2.6
@@ -2089,6 +2791,47 @@ class MotorReflow:
         # de paragrafo grande).
         if not (-altura * 0.5 <= yb0 - ya1 <= altura * 0.9):
             return False
+        # Linha CURTA seguida de Maiuscula: o que estava em A acabou ali --
+        # titulo ("Cansei de repetir codigo! Funcoes novamente" | "Vamos
+        # desenhar varios quadrados..."), verso, entrada de sumario. Se a
+        # frase continuasse, a palavra seguinte teria cabido na linha: a
+        # folga exigida e maior que qualquer palavra.
+        # Fica de fora o bloco B feito de varios paragrafos de uma linha,
+        # todos recuados ("E por ai que o capitulo comeca." | "Outubro de
+        # 2026"): separado de A, perdia a margem de referencia e as duas
+        # linhas saiam fundidas. Unido a A, as regras de recuo de
+        # _blocos_do_bloco separam cada uma.
+        largura_b = primeira["bbox"][2] - primeira["bbox"][0]
+        margem_a = min(l["bbox"][0] for l in linhas_a)
+        so_recuadas = (len(linhas_b) >= 2
+                       and primeira["bbox"][0] - margem_a >= max(4.0, self.tamanho_corpo * 0.5)
+                       and all(abs(l["bbox"][0] - primeira["bbox"][0]) <= 2
+                               for l in linhas_b[1:]))
+        if (texto_b[:1].isupper() and not so_recuadas
+                and ultima["bbox"][2] < primeira["bbox"][2] - max(60.0, largura_b * 0.25)
+                and not _RE_CHAMA_FIGURA.search(texto_a)):
+            return False
+        # Paragrafo NOVO: A fechou a frase e B abre com recuo de primeira
+        # linha. No EPUB paginado cada paragrafo ja vem num bloco; unidos
+        # aqui, so se separavam de novo se o recuo passasse de 4,5% da
+        # largura -- e o recuo comum (8 a 14 pt) fica abaixo disso. Dois, tres
+        # paragrafos saiam fundidos num so.
+        if len(linhas_a) >= 2 and texto_a.endswith((".", "!", "?", "…", '"', "”", "»")):
+            margem_a = min(l["bbox"][0] for l in linhas_a)
+            recuo_b = primeira["bbox"][0] - margem_a
+            minimo = max(4.0, self.tamanho_corpo * 0.5)
+            volta_a_margem = (len(linhas_b) < 2
+                              or linhas_b[1]["bbox"][0] <= margem_a + minimo * 0.5)
+            if (minimo <= recuo_b <= max(1.0, primeira["bbox"][2] - margem_a) * 0.25
+                    and primeira["bbox"][0] - ultima["bbox"][0] >= minimo
+                    and volta_a_margem
+                    and (not _RE_MARCADOR.match(_texto_da_linha(linhas_a[0]))
+                         # Fala de dialogo nao e item de lista: "– Ainda
+                         # estamos sem entender [...] desconhecemos." | "A
+                         # caligrafia elegante..." saiam num paragrafo so.
+                         or (self.travessao_dialogo
+                             and _RE_TRAVESSAO.match(_texto_da_linha(linhas_a[0]).lstrip())))):
+                return False
         # Mesma coluna: as margens esquerdas se encontram dentro de um recuo
         # de primeira linha / de item de lista.
         xa0 = min(l["bbox"][0] for l in linhas_a)
@@ -2191,9 +2934,13 @@ class MotorReflow:
                 bbox = (bbox[0], topo, bbox[2], base)
             linhas.append({
                 "spans_mono": _spans_mono(linha),
-                "chamadas": _chamadas_de_nota(linha, tamanho),
+                # No OCR o tamanho da chamada e estimado ("Awwwards2": 11,4 pt
+                # numa linha de 14,3): a folga e um pouco maior.
+                "chamadas": _chamadas_de_nota(linha, tamanho,
+                                              0.82 if self.camada_ocr else 0.78),
                 "texto": texto,
                 "fonte": _familia_da_linha(linha),
+                "italico": _fracao_italico(linha),
                 "tamanho": tamanho or self.tamanho_corpo,
                 "negrito": negrito,
                 "mono": mono,
@@ -2214,9 +2961,16 @@ class MotorReflow:
                         for l in linhas]
             # O cabecalho as vezes vem quebrado em outro ponto ("...amigos
             # Casa do" / "Codigo"): procura a frase no bloco curto inteiro.
-            inteiro = _normalizar_assinatura(_limpar(" ".join(l["texto"] for l in linhas)))
+            # A assinatura corta em 70 letras: em "5.12. Exercicios:
+            # trabalhando com um loop dentro do outro Casa do Codigo" o nome
+            # da editora fica depois disso, e o cabecalho virava titulo. Alem
+            # dali a frase so vale no FIM do bloco, que e onde o cabecalho a
+            # traz ("Veja outros livros na Casa do Codigo." nao e cabecalho).
+            inteiro = _RE_DIGITOS.sub(
+                "#", _limpar(" ".join(l["texto"] for l in linhas)).lower())
             if (len(linhas) <= 3 and len(inteiro) <= 160 and any(
-                    len(r.split()) >= 2 and r in inteiro for r in self.recorrentes_corpo)):
+                    len(r.split()) >= 2 and (r in inteiro[:70] or inteiro.endswith(" " + r))
+                    for r in self.recorrentes_corpo)):
                 return []
             if any(marcadas):
                 if len(linhas) <= 3:
@@ -2253,6 +3007,15 @@ class MotorReflow:
                     return []
                 if _RE_SO_NUMERO.match(inteiro):    # numero de pagina solto
                     return []
+        elif len(linhas) == 1 and self._de_epub():
+            # EPUB convertido de PDF traz o numero da pagina ORIGINAL no meio
+            # do texto ("Seria isso um programa?" | "5" | marca d'agua): o
+            # texto e refluido e a posicao na pagina nao diz nada.
+            # "7.6" sozinho e o numero da SECAO (o titulo vem no bloco
+            # seguinte): fica, para `_estrutura_por_conteudo` montar o titulo.
+            sozinho = _limpar(linhas[0]["texto"])
+            if _RE_SO_NUMERO.match(sozinho) and not _RE_NUM_SECAO.match(sozinho):
+                return []
         # Livro escaneado: nao ha texto nativo para comparar paginas, entao a
         # linha curta no topo/pe da pagina e tratada como cabecalho/rodape
         # ("PYTHON PARA ANALISE DE DADOS: ...", "Capitulo 2", "87").
@@ -2275,6 +3038,9 @@ class MotorReflow:
         passos = [b["y0"] - a["y0"] for a, b in zip(linhas, linhas[1:])
                   if b["y0"] - a["y0"] > 0]
         passo_mediano = statistics.median(passos) if passos else altura_media * 1.3
+        numero_solto = None
+        if self.corpo_negrito and self._de_epub():
+            numero_solto = _eh_numero_solto
 
         for anterior, linha in zip(linhas, linhas[1:]):
             quebra = False
@@ -2324,7 +3090,7 @@ class MotorReflow:
             # 4. Recuo de primeira linha marcando novo paragrafo -- exceto o
             #    recuo pendente de um item de lista: as linhas seguintes do
             #    item alinham com o texto depois do marcador, mais a direita.
-            item_de_lista = (_RE_MARCADOR.match(atual[0]["texto"])
+            item_de_lista = (self._marcador(atual[0]["texto"])
                              and linha["x0"] > atual[0]["x0"] + 2)
             # No OCR, linha recuada que CONTINUA a frase e o recuo pendente
             # de titulo ou legenda de duas linhas ("1.4 Design ... nao" |
@@ -2339,8 +3105,29 @@ class MotorReflow:
             if (anterior["texto"].rstrip().endswith((".", "!", "?", ":", '"'))
                     and anterior["x1"] < x1_bloco - largura_bloco * 0.12):
                 quebra = True
-            # 6. Nova linha comeca com marcador de lista.
-            if _RE_MARCADOR.match(linha["texto"]):
+            # 6. Nova linha comeca com marcador de lista. Um traco no comeco
+            #    da linha no MEIO da frase e so a pontuacao dela ("A primeira
+            #    mencao conhecida" | "— um quadrado de ordem 3 — e de..."):
+            #    partia o paragrafo e a sobra virava item de lista.
+            achado = self._marcador(linha["texto"])
+            if achado and not (achado.group(1) in _TRACOS
+                               and anterior["texto"].rstrip()[-1:] not in ".!?:;,\"”»"
+                               and not self._marcador(atual[0]["texto"])):
+                quebra = True
+            # 6a. Notas de rodape com asterisco empilhadas no mesmo bloco
+            #     ("* Em ..." | "** Ja discutimos ..." | "*** Ver ..."): cada
+            #     uma e uma nota. So "* " casava com o marcador de lista, e as
+            #     outras duas saiam fundidas numa nota so.
+            elif (linha["tamanho"] <= self.tamanho_corpo * 0.85
+                    and _RE_NOTA_ASTERISCO.match(linha["texto"])):
+                quebra = True
+            # 6b. Dialogo: a fala nova abre paragrafo (travessao com recuo de
+            #     depois de uma frase fechada). So nao parte quando a linha
+            #     esta na margem de um paragrafo que comecou recuado: ali o
+            #     travessao apenas caiu no comeco da linha pela quebra.
+            elif (self.travessao_dialogo and _RE_TRAVESSAO.match(linha["texto"])
+                    and anterior["texto"].rstrip()[-1:] in ".!?…:\"”»"
+                    and not atual[0]["x0"] > linha["x0"] + 2):
                 quebra = True
             # 7. Sumario: a entrada termina no numero da pagina e a seguinte
             #    comeca com o numero da secao ("1.1 O design... 15" | "1.2
@@ -2351,6 +3138,38 @@ class MotorReflow:
                     and _RE_FIM_PAGINA_SUMARIO.search(linha["texto"])
                     and _RE_INICIO_SECAO.match(linha["texto"])):
                 quebra = True
+            # 7b. Livro convertido que perdeu a estrutura: a linha que e so um
+            #     numero e o numero da pagina ORIGINAL ("...nesse navegador."
+            #     | "3") ou o da secao ("7.6" | "Loops e funcoes para nos
+            #     ajudar"). Fica num grupo proprio: o primeiro e descartado
+            #     logo abaixo e o segundo vira titulo com a linha seguinte.
+            if numero_solto:
+                if (numero_solto(linha["texto"])
+                        or _RE_LINHA_SO_NUMERO.match(anterior["texto"])):
+                    quebra = True
+                elif _RE_NUM_SECAO.match(atual[0]["texto"].strip()):
+                    # "3.6" | "Descubra quantos dias seus amigos ja viveram":
+                    # o numero fica COM o titulo (partir depois dele deixava
+                    # um titulo "3.6" e o resto colado no paragrafo). O
+                    # titulo acaba na primeira linha que nao enche a largura.
+                    if len(atual) == 1:
+                        quebra = False
+                    elif len(atual) >= 3 or anterior["x1"] < x1_bloco - largura_bloco * 0.12:
+                        quebra = True
+            # 8. Legenda de figura no mesmo bloco do texto. Comeca na linha
+            #    "Figura 9.24 — ..." (salvo quando a linha anterior a chama:
+            #    "conforme ilustra a") e acaba onde a frase fecha, a linha
+            #    fica curta ou a margem volta para a do paragrafo.
+            if not self.camada_ocr:
+                if _RE_LEGENDA_FORTE.match(linha["texto"]):
+                    if not _RE_CHAMA_FIGURA.search(anterior["texto"].rstrip()):
+                        quebra = True
+                elif (len(atual) <= 3 and _RE_LEGENDA_FORTE.match(atual[0]["texto"])
+                        and _legenda_acabou(anterior["texto"], linha["texto"],
+                                            anterior["x0"], anterior["x1"],
+                                            linha["x0"], max(linha["x1"], x1_bloco),
+                                            anterior["italico"], linha["italico"])):
+                    quebra = True
 
             if quebra:
                 grupos.append(atual)
@@ -2363,10 +3182,70 @@ class MotorReflow:
         self._altura_pagina = altura_pagina
         saida = []
         for grupo in grupos:
+            # Numero de pagina do livro original no meio do texto (ver 7b).
+            if (numero_solto and len(grupo) == 1 and len(grupos) > 1
+                    and _RE_LINHA_SO_NUMERO.match(grupo[0]["texto"])):
+                continue
             item = self._montar_bloco(grupo, x0_bloco, largura_bloco)
             if item:
                 saida.append(item)
         return saida
+
+    def _de_epub(self) -> bool:
+        if getattr(self, "_veio_de_epub", None) is None:
+            try:
+                from services.pdf_service import veio_de_epub
+                self._veio_de_epub = bool(veio_de_epub(self.doc))
+            except Exception:
+                self._veio_de_epub = False
+        return self._veio_de_epub
+
+    def _marcador(self, texto):
+        """Marcador de lista no comeco de `texto` (ou None). Em livro com
+        dialogo, o travessao abre uma fala e nao conta."""
+        achado = _RE_MARCADOR.match(texto)
+        if achado and self.travessao_dialogo and _RE_TRAVESSAO.match(texto):
+            return None
+        return achado
+
+    def _hifen_pertence(self, antes, depois) -> bool:
+        """O hifen no fim da linha e da PALAVRA, nao da quebra?
+
+        `antes` e a linha sem o hifen final; `depois`, a linha seguinte (que
+        comeca com minuscula). Tirar o hifen sempre dava "Sentouse",
+        "utilizalas" e enderecos quebrados ("how-tocreate").
+        """
+        partes_antes, partes_depois = antes.split(), depois.split()
+        if not partes_antes or not partes_depois:
+            return False
+        token, seguinte = partes_antes[-1], partes_depois[0]
+        # Endereco: o hifen faz parte dele.
+        if _RE_ENDERECO.search(token) or _RE_RESTO_DE_ENDERECO.match(seguinte):
+            return True
+        achado_a = re.search(r"[^\W\d_]+$", token)
+        achado_b = re.match(r"[^\W\d_]+", seguinte)
+        if not achado_a or not achado_b:
+            return False
+        a, b = achado_a.group(0).lower(), achado_b.group(0).lower()
+        junto = a + b
+        vocabulario = self._vocabulario     # so existe se o livro ja foi varrido
+        if b in _ENCLITICOS:
+            # Pronome depois do verbo. "fra-se" e "no-me" tambem terminam
+            # assim: decide o vocabulario do livro (quando ja foi lido) ou a
+            # terminacao do verbo.
+            if b in ("lo", "la", "los", "las") and a[-1:] not in "áéíêô":
+                return False        # "cava-lo", "mode-lo": so apos vogal acentuada
+            if vocabulario is not None:
+                return (vocabulario.get(junto, 0) == 0
+                        and (vocabulario.get(a, 0) >= 2
+                             or bool(_RE_FIM_DE_VERBO.search(a))))
+            return junto not in _NAO_SAO_ENCLISE and bool(_RE_FIM_DE_VERBO.search(a))
+        if vocabulario is not None:
+            # Composto que o livro escreve com hifen em outros lugares
+            # ("norte-americano") e nunca junto.
+            hifenizadas = getattr(self, "_hifenizadas", None) or {}
+            return hifenizadas.get(f"{a}-{b}", 0) >= 2 and vocabulario.get(junto, 0) == 0
+        return False
 
     def _montar_bloco(self, linhas, x0_bloco, largura_bloco) -> Optional[Bloco]:
         bloco = self._montar_bloco_base(linhas, x0_bloco, largura_bloco)
@@ -2408,7 +3287,10 @@ class MotorReflow:
                     continue
                 proxima = linhas[indice + 1]["texto"].lstrip()
                 if proxima[:1].islower():
-                    partes.append(texto[:-1])     # cola sem hifen nem espaco
+                    # Cola sem espaco; o hifen so fica quando e da palavra
+                    # (pronome, composto, endereco) e nao da quebra de linha.
+                    partes.append(texto if self._hifen_pertence(texto[:-1], proxima)
+                                  else texto[:-1])
                     continue
                 # Composto partido no hifen: o portugues repete o hifen na
                 # linha seguinte ("empregando-" | "-se"). Fica um so.
@@ -2447,8 +3329,19 @@ class MotorReflow:
         recuo = min(l["x0"] for l in linhas) - x0_bloco
 
         # ---- classificacao
-        if _RE_MARCADOR.match(texto):
+        # Nota de rodape com asterisco, em letra menor que o corpo ("* Em
+        # italiano, os dias uteis sao chamados feriali."): o asterisco casava
+        # com o marcador de lista e a nota saia como item, no corpo do texto.
+        # (Lista de verdade em letra miuda e desfeita em _notas_de_asterisco.)
+        if (tamanho <= corpo * 0.85 and not self.corpo_negrito
+                and not self.escaneado_com_texto and _RE_NOTA_ASTERISCO.match(texto)):
+            return Bloco("nota", texto)
+        if self._marcador(texto):
             return Bloco("lista", texto, mono=faixas_mono, hifen_final=hifen_final)
+        # Fala de dialogo e sempre texto corrido: a capitular da abertura de
+        # capitulo ("– Honestamente," em letra maior) nao faz dela um titulo.
+        if self.travessao_dialogo and not self.camada_ocr and _RE_TRAVESSAO.match(texto):
+            return Bloco("paragrafo", texto, mono=faixas_mono, hifen_final=hifen_final)
 
         if self.camada_ocr:
             return self._classificar_ocr(linhas, texto, faixas_mono, hifen_final)
@@ -2474,6 +3367,15 @@ class MotorReflow:
         # Livro sem estrutura: o tamanho menor e so OUTRA parte do livro
         # (pre-textuais, apendices), nao nota de rodape.
         if tamanho <= corpo * 0.82 and not self.corpo_negrito:
+            # Listagem em letra menor e PROPORCIONAL (livro convertido em que
+            # o <pre> perdeu a fonte monoespacada): pelo tamanho ela caia em
+            # "nota", com as linhas emendadas numa frase so.
+            if (self.codigo_por_conteudo and not _RE_LEGENDA.match(texto)
+                    and _linhas_sao_codigo(linhas)):
+                bloco = Bloco("codigo", "\n".join(l["texto"].strip() for l in linhas))
+                bloco.linhas_menores = [(l["x0"], l["texto"].strip(), l["tamanho"])
+                                        for l in linhas]
+                return bloco
             return Bloco("nota", texto)
 
         # Bloco inteiro recuado = citacao.

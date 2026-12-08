@@ -30,6 +30,9 @@
 AppId={{CBECCFFD-7EA1-43CB-BAB0-C98725F52ADB}
 AppName={#AppName}
 AppVersion={#AppVersion}
+; O programa segura este mutex enquanto esta aberto (core/instancia.py): o
+; instalador pede para fecha-lo antes de trocar os arquivos.
+AppMutex=LuminaLeitorAberto
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=DEMTRIOBS
 AppPublisherURL={#AppUrl}

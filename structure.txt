@@ -15,8 +15,13 @@ meu_leitor_pdf/
 │   ├── paths.py            resource_path() para recursos do bundle e
 │   │                       user_path() para dados em %APPDATA%. E o que faz o
 │   │                       .exe nao perder a biblioteca a cada execucao.
-│   └── branding.py         Rasteriza minha_logo.svg no tamanho pedido e monta
-│                           o app.ico multi-resolucao.
+│   ├── branding.py         Simbolo e arte da marca (arte/simbolo.png e
+│   │                       arte/lumina.png, gerados de arte/origem/ por
+│   │                       tools/gerar_marca.py) e o app.ico multi-resolucao.
+│   ├── instancia.py        Uma janela so: a segunda copia entrega os arquivos
+│   │                       a primeira e sai.
+│   └── rede.py             `requests` carregado so no primeiro uso (0,7 s a
+│                           menos na abertura).
 │
 ├── database/
 │   ├── sqlite_db.py        Esquema, WAL, migracoes por ALTER e importacao dos
@@ -30,6 +35,8 @@ meu_leitor_pdf/
 ├── services/
 │   ├── pdf_service.py      Identidade por conteudo, metadados, capa e busca no
 │   │                       livro inteiro.
+│   ├── analise_cache.py    Guarda a analise que o motor faz ao abrir um livro:
+│   │                       a segunda abertura e imediata.
 │   ├── reflow.py           MOTOR DE REFLOW: mede o corpo tipografico, remove
 │   │                       cabecalho/rodape recorrente, ordena colunas, junta
 │   │                       linhas em paragrafos, desfaz hifenizacao,
@@ -39,6 +46,8 @@ meu_leitor_pdf/
 │   │                       detector e opcional e alimenta os paineis extras.
 │   ├── figuras.py          Catalogo de ilustracoes para o painel Figuras.
 │   ├── quadros.py          Deteccao de quadros de HQ por projecao de brancos.
+│   ├── backup.py           Backup (.zip com banco + capas, sem chaves nem
+│   │                       senhas) e restauracao aplicada na proxima abertura.
 │   ├── exportar.py         Grifos, notas e marcadores -> Markdown (Ctrl+E),
 │   │                       agrupados por capitulo do sumario.
 │   ├── realce.py           Tokenizacao e realce de sintaxe (14 linguagens).
@@ -52,8 +61,22 @@ meu_leitor_pdf/
 │   ├── tela.py             Le o TEXTO da janela ao lado pela arvore de
 │   │                       acessibilidade do Windows (UI Automation com
 │   │                       ctypes cru). Sem OCR, sem capturar imagem.
-│   └── voz.py              Narracao pelo SAPI do Windows, com ganho acima de
-│                           100% e sintese fora da thread da interface.
+│   ├── voz.py              Narracao pelo SAPI do Windows, com ganho acima de
+│   │                       100% e sintese fora da thread da interface.
+│   ├── servidor_celular.py LER NO CELULAR: servidor HTTP local (so biblioteca
+│   │                       padrao) que entrega a estante e as paginas em
+│   │                       blocos para o navegador do celular, so para
+│   │                       aparelhos pareados, com a mesma posicao de leitura.
+│   ├── aparelhos.py        Quem entra no leitor de celular: convite de uso
+│   │                       unico (QR), chave por aparelho que troca sozinha,
+│   │                       bloqueio quando uma chave velha reaparece.
+│   ├── tunel.py            Endereco publico https (cloudflared, baixado e
+│   │                       conferido por SHA-256) para ler fora de casa.
+│   └── qr.py               Gerador de QR Code proprio (modo byte, correcao M,
+│                           versoes 1-10) para o endereco do celular.
+│
+├── web_celular/            Leitor web do celular (index.html, app.css, app.js
+│                           e icones): sem framework, sem CDN, sem internet.
 │
 ├── ui/
 │   ├── componentes.py      Widgets reutilizaveis + registro de estilo que
@@ -68,9 +91,12 @@ meu_leitor_pdf/
 │   │                       automatica), painel lateral (sumario/busca/
 │   │                       marcadores/notas), painel de IA, barra flutuante de
 │   │                       selecao, modo foco e popover de tipografia.
-│   └── modais.py           Notas, zoom de imagem, confirmacao, prompt de texto,
-│                           escolha de pasta, menus de livro e de pasta,
-│                           configuracoes (IA, atalhos, sobre).
+│   ├── modais.py           Notas, zoom de imagem, confirmacao, prompt de texto,
+│   │                       escolha de pasta, menus de livro e de pasta,
+│   │                       configuracoes (IA, atalhos, sobre).
+│   └── celular.py          Janela "Ler no celular": liga/desliga o servidor,
+│                           mostra o endereco e o QR Code. Guarda o servidor
+│                           unico do app (servidor() / parar_servidor()).
 │
 └── ia/
     ├── provider.py         Contrato comum (summarize/keywords/flashcards/

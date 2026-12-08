@@ -59,6 +59,24 @@ def iniciar_fila_ui(raiz):
     raiz.after(40, drenar)
 
 
+def com_caps_lock(ligacoes):
+    """Acrescenta as variantes que o Caps Lock exige aos atalhos Ctrl/Alt+letra.
+
+    Com o Caps Lock ligado a tecla chega como "F", e `<Control-f>` nao casa:
+    nenhum Ctrl+letra respondia. Para cada `<Control-f>` entra `<Control-F>`
+    (e `<Control-Shift-l>` para cada `<Control-Shift-L>`), sem sobrepor um
+    atalho que ja exista com esse nome.
+    """
+    import re
+    completo = dict(ligacoes)
+    for sequencia, funcao in ligacoes.items():
+        achado = re.fullmatch(r"<((?:Control|Alt)-)(Shift-)?([A-Za-z])>", sequencia)
+        if achado:
+            prefixo, shift, letra = achado.groups()
+            completo.setdefault(f"<{prefixo}{shift or ''}{letra.swapcase()}>", funcao)
+    return completo
+
+
 def na_ui(funcao, widget=None):
     """Executa `funcao` na thread do Tk, chamada de QUALQUER thread."""
     if threading.current_thread() is threading.main_thread():
@@ -141,9 +159,10 @@ def escala_de(widget):
     except Exception:
         return 1.0
 
-# Cores do simbolo do Lumina (ciano -> violeta -> laranja). A barra de
-# progresso as usa: e a assinatura visual da marca dentro da leitura.
-GRADIENTE_MARCA = ("#3FD3F2", "#8B6CF6", "#F6A86B")
+# Cores do livro da marca, da esquerda para a direita: ciano e azul das
+# paginas da esquerda, violeta da lombada, laranja e ambar das da direita. A
+# barra de progresso as usa: e a assinatura da marca dentro da leitura.
+GRADIENTE_MARCA = ("#5CCBEE", "#4C74D1", "#6A58DC", "#EE9A72", "#FBC98A")
 
 
 def _hex_rgb(cor):
@@ -614,6 +633,30 @@ class Toast:
 
 # ------------------------------------------------------------------ TOPLEVEL
 
+class Janela(ctk.CTkToplevel):
+    """Janela filha (modal, revisao) com o simbolo do Lumina na barra de titulo.
+
+    O CTkToplevel troca o icone pelo do CustomTkinter 200 ms depois de aberto,
+    a menos que alguem ja tenha chamado `iconbitmap` -- por isso na criacao.
+    Toda janela filha do programa nasce daqui, e nao do CTkToplevel direto.
+    """
+
+    _icone = None
+
+    def __init__(self, *args, **opcoes):
+        super().__init__(*args, **opcoes)
+        if sys.platform != "win32":
+            return
+        try:
+            if Janela._icone is None:
+                from core.branding import garantir_icone
+                Janela._icone = garantir_icone() or ""
+            if Janela._icone:
+                self.iconbitmap(Janela._icone)
+        except Exception:
+            pass        # sem icone a janela abre igual
+
+
 def preparar_modal(modal, titulo, largura, altura, pai=None):
     """Centraliza sobre a janela principal, aplica tema e garante que o modal
     fique VISIVEL na frente.
@@ -752,7 +795,7 @@ def pedir_senha(pai, nome_arquivo, validar):
     E sincrono (wait_window) de proposito: quem chama esta no meio de um laco
     adicionando varios arquivos, e cada um precisa da resposta antes de seguir.
     """
-    modal = ctk.CTkToplevel(pai)
+    modal = Janela(pai)
     preparar_modal(modal, "Arquivo protegido", 440, 250, pai.winfo_toplevel())
     resultado = {"senha": None}
 

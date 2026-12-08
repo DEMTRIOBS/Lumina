@@ -60,6 +60,45 @@ def _sem_acento(texto):
                    if unicodedata.category(c) != "Mn").lower()
 
 
+def _capa_na_moldura(imagem, largura, altura, escala=2):
+    """A capa inteira dentro de largura x altura, apoiada embaixo, com os
+    cantos levemente arredondados e fundo transparente (vale em todo tema).
+    Montada em `escala`x para nao perder nitidez em tela de alta densidade."""
+    from PIL import ImageDraw
+    caixa_l, caixa_a = largura * escala, altura * escala
+    imagem = imagem.convert("RGB")
+    fator = min(caixa_l / max(1, imagem.width), caixa_a / max(1, imagem.height))
+    nova = (max(1, int(imagem.width * fator)), max(1, int(imagem.height * fator)))
+    imagem = imagem.resize(nova, Image.Resampling.LANCZOS)
+    mascara = Image.new("L", nova, 0)
+    ImageDraw.Draw(mascara).rounded_rectangle((0, 0, nova[0] - 1, nova[1] - 1),
+                                              radius=4 * escala, fill=255)
+    moldura = Image.new("RGBA", (caixa_l, caixa_a), (0, 0, 0, 0))
+    moldura.paste(imagem, ((caixa_l - nova[0]) // 2, caixa_a - nova[1]), mascara)
+    return moldura
+
+
+_TIPO_DE_UNIDADE = {}
+
+
+def _disco_rapido(caminho) -> bool:
+    """Unidade fixa local (HD/SSD)? Rede, pendrive e CD ficam de fora."""
+    if os.name != "nt":
+        return not caminho.startswith(("/mnt/", "/media/", "/Volumes/", "//"))
+    unidade = os.path.splitdrive(caminho)[0]
+    if len(unidade) != 2:                   # caminho de rede (UNC) ou vazio
+        return False
+    tipo = _TIPO_DE_UNIDADE.get(unidade.upper())
+    if tipo is None:
+        try:
+            import ctypes
+            tipo = ctypes.windll.kernel32.GetDriveTypeW(unidade + "\\")
+        except Exception:
+            tipo = 0
+        _TIPO_DE_UNIDADE[unidade.upper()] = tipo
+    return tipo == 3                        # DRIVE_FIXED
+
+
 class TelaEstante(ctk.CTkFrame):
 
     def __init__(self, master, controlador, banco, pdf_service, banco_config, pastas):
@@ -87,9 +126,11 @@ class TelaEstante(ctk.CTkFrame):
         self._compacto = None
         self._agendado_layout = None
         self._agendado_filtro = None
-        # os.path.exists por livro, uma vez por recarga: num pendrive ou
-        # compartilhamento de rede cada consulta pode custar segundos.
+        # os.path.exists por livro, uma vez por recarga (ver _arquivo_existe).
         self._existe_cache = {}
+        self._existe_conhecido = {}     # ultima resposta de disco lento
+        self._existe_pendentes = set()
+        self._conferindo_arquivos = False
         self._ligacoes = {}
 
         # Selecao multipla (Ctrl/Shift+clique). Guarda ids, nao widgets: a
@@ -133,9 +174,9 @@ class TelaEstante(ctk.CTkFrame):
         self.cfg.definir("pastas_expandidas", ",".join(str(i) for i in sorted(self.expandidas)))
 
     def _carregar_logo(self):
-        # Vem do SVG, entao fica nitido em qualquer escala de tela.
+        # O dobro do tamanho exibido: fica nitido em telas com escala 125-200%.
         try:
-            imagem = carregar_logo(32)
+            imagem = carregar_logo(64)
             if imagem is not None:
                 self.logo = ctk.CTkImage(light_image=imagem, dark_image=imagem, size=(32, 32))
         except Exception:
@@ -214,11 +255,13 @@ class TelaEstante(ctk.CTkFrame):
                                        valor=self.cfg.obter("ordenacao_estante", "Recentes"))
         self.seletor_ordem.grid(row=0, column=0, padx=(0, ESP["sm"]))
 
+        C.botao_icone(acoes, "celular", self._abrir_ler_no_celular,
+                      "Ler no celular (pelo Wi-Fi de casa)").grid(row=0, column=1, padx=2)
         C.botao_icone(acoes, "config", self._abrir_configuracoes,
-                      "Configurações, tema e atalhos (F1)").grid(row=0, column=1, padx=2)
+                      "Configurações, tema e atalhos (F1)").grid(row=0, column=2, padx=2)
         self.btn_adicionar = C.botao(acoes, "Adicionar livro", self.adicionar_livros,
                                      largura=140, icone="＋")
-        self.btn_adicionar.grid(row=0, column=2, padx=(ESP["sm"], 0))
+        self.btn_adicionar.grid(row=0, column=3, padx=(ESP["sm"], 0))
         C.Tooltip(self.btn_adicionar,
                   "Adicionar um ou mais livros (PDF ou EPUB) à pasta aberta (Ctrl+O)")
 
@@ -401,11 +444,48 @@ class TelaEstante(ctk.CTkFrame):
         self._desenhar()
 
     def _arquivo_existe(self, livro):
+        """O arquivo do livro esta no lugar? Nunca espera por um disco lento.
+
+        Disco local responde na hora e e consultado aqui mesmo. Unidade de
+        rede, pendrive e compartilhamento podem levar SEGUNDOS por consulta
+        (uma por livro, com a janela parada): ali vale a ultima resposta
+        conhecida -- "existe", na primeira vez -- e a conferencia roda em
+        segundo plano; se algo mudou, a estante e redesenhada.
+        """
         caminho = livro.get("caminho_pdf") or ""
         existe = self._existe_cache.get(caminho)
-        if existe is None:
-            existe = self._existe_cache[caminho] = os.path.exists(caminho)
+        if existe is not None:
+            return existe
+        if _disco_rapido(caminho):
+            existe = os.path.exists(caminho)
+        else:
+            existe = self._existe_conhecido.get(caminho, True)
+            self._existe_pendentes.add(caminho)
+            if not self._conferindo_arquivos:
+                self._conferindo_arquivos = True
+                self.after(30, self._conferir_arquivos)
+        self._existe_cache[caminho] = existe
         return existe
+
+    def _conferir_arquivos(self):
+        pendentes, self._existe_pendentes = list(self._existe_pendentes), set()
+
+        def conferir():
+            achados = {c: os.path.exists(c) for c in pendentes}
+            C.na_ui(lambda: self._arquivos_conferidos(achados), self)
+
+        threading.Thread(target=conferir, name="estante-arquivos", daemon=True).start()
+
+    def _arquivos_conferidos(self, achados):
+        self._conferindo_arquivos = False
+        mudou = any(self._existe_cache.get(c, e) != e for c, e in achados.items())
+        self._existe_conhecido.update(achados)
+        self._existe_cache.update(achados)
+        try:
+            if mudou and self.winfo_ismapped():
+                self._desenhar()
+        except Exception:
+            pass
 
     def _carregar_livros(self):
         # Com filtro digitado a busca vale para a biblioteca inteira: procurar
@@ -600,6 +680,12 @@ class TelaEstante(ctk.CTkFrame):
         self._colunas_config = colunas + 1
 
         posicao = 0
+        retomar = self._livro_para_retomar(itens)
+        if retomar is not None:
+            self._faixa_continuar(retomar).grid(
+                row=0, column=0, columnspan=colunas + 1, sticky="ew",
+                padx=ESP["sm"], pady=(ESP["sm"], ESP["md"]))
+            posicao = colunas               # a grade comeca na linha de baixo
         for pasta in subpastas:
             self._cartao_pasta(pasta).grid(row=posicao // colunas, column=posicao % colunas,
                                            padx=ESP["sm"], pady=ESP["sm"], sticky="nw")
@@ -615,6 +701,55 @@ class TelaEstante(ctk.CTkFrame):
             posicao += 1
 
         self._atualizar_rodape(itens, subpastas)
+
+    # ------------------------------------------------------ continuar lendo
+    def _livro_para_retomar(self, itens):
+        """O livro em que a pessoa parou -- so na visao geral, sem filtro.
+
+        Abrir o programa e quase sempre para continuar o livro de ontem: ele
+        ganha um lugar fixo no topo, em vez de ser procurado entre as capas.
+        """
+        if self.filtro.strip() or self.pasta_atual != TODOS or len(itens) < 3:
+            return None
+        candidatos = [l for l in itens
+                      if (l.get("pagina_atual") or 0) > 0
+                      and self._fracao_lida(l) < 0.995
+                      and self._arquivo_existe(l)]
+        if not candidatos:
+            return None
+        return max(candidatos, key=lambda l: l.get("data_ultimo_acesso") or "")
+
+    def _faixa_continuar(self, livro):
+        faixa = C.quadro(self.area, "superficie", raio=RAIO["lg"])
+        faixa.configure(border_width=1, border_color=T.borda)
+        C.registrar_estilo(faixa, fg_color="superficie", border_color="borda")
+        abrir = lambda _=None: self.abrir_livro(livro)
+
+        mini = self._miniatura(livro)
+        if mini is not None:
+            capa = ctk.CTkLabel(faixa, text="", image=mini, cursor="hand2")
+            capa.pack(side="left", padx=(ESP["md"], ESP["sm"]), pady=ESP["md"])
+            capa.bind("<Button-1>", abrir)
+
+        C.botao(faixa, "Continuar", abrir, largura=128, altura=38).pack(
+            side="right", padx=ESP["lg"])
+
+        texto = C.quadro(faixa, "transparent")
+        texto.pack(side="left", fill="x", expand=True, padx=ESP["sm"], pady=ESP["md"])
+        C.rotulo(texto, "CONTINUAR LENDO", 10, "bold", "destaque").pack(anchor="w")
+        titulo = C.rotulo(texto, self._encurtar(livro.get("titulo") or "Sem título", 90),
+                          15, "bold", cursor="hand2")
+        titulo.pack(anchor="w", fill="x")
+        titulo.bind("<Button-1>", abrir)
+        fracao = self._fracao_lida(livro)
+        detalhe = self._info_progresso(livro, fracao)
+        if livro.get("autor"):
+            detalhe = f"{self._encurtar(livro['autor'], 50)}  ·  {detalhe}"
+        C.rotulo(texto, detalhe, 11, "normal", "texto_suave").pack(anchor="w", fill="x")
+        barra = C.BarraProgresso(texto, altura=4, fundo="superficie")
+        barra.set(fracao)
+        barra.pack(fill="x", pady=(ESP["sm"], 0))
+        return faixa
 
     # ------------------------------------------------------------ modo lista
     def _zerar_colunas(self):
@@ -946,8 +1081,11 @@ class TelaEstante(ctk.CTkFrame):
         widget_capa.pack(padx=ESP["sm"], pady=(ESP["sm"], ESP["xs"]))
 
         titulo = livro.get("titulo") or "Sem título"
+        # Duas linhas reservadas, com o texto no alto: titulo curto ou longo,
+        # o autor e a barra de progresso caem na mesma altura em todo cartao.
         lbl_titulo = C.rotulo(cartao, self._encurtar(titulo, 40), 11, "bold",
-                              ancora="w", wraplength=LARGURA_CARTAO - 24, justify="left")
+                              ancora="nw", wraplength=LARGURA_CARTAO - 24, justify="left",
+                              height=34)
         lbl_titulo.pack(fill="x", padx=ESP["sm"])
 
         # Quando a busca ignora as pastas, mostrar onde o livro mora evita
@@ -1036,12 +1174,12 @@ class TelaEstante(ctk.CTkFrame):
         if not caminho or not os.path.exists(caminho):
             return None
         try:
-            imagem = Image.open(caminho)
-            # Largura fixa e altura pela proporcao: os cartoes ficam alinhados
-            # numa grade regular mesmo com PDFs de formatos diferentes.
-            largura = LARGURA_CARTAO - 24
-            altura = int(largura * imagem.height / max(1, imagem.width))
-            altura = max(120, min(ALTURA_CAPA + 30, altura))
+            # Moldura FIXA, com a capa inteira dentro e apoiada embaixo, como
+            # livros numa prateleira. Com a altura seguindo a proporcao de
+            # cada PDF, os cartoes de uma mesma linha tinham alturas
+            # diferentes e titulo, autor e progresso nunca se alinhavam.
+            largura, altura = LARGURA_CARTAO - 24, ALTURA_CAPA
+            imagem = _capa_na_moldura(Image.open(caminho), largura, altura)
             ctk_img = ctk.CTkImage(light_image=imagem, dark_image=imagem,
                                    size=(largura, altura))
             self.capas[id_livro] = ctk_img
@@ -1270,6 +1408,14 @@ class TelaEstante(ctk.CTkFrame):
                 return
 
             def aplicar():
+                if not mesmo_arquivo:
+                    # Outra edicao: o indice de busca, o OCR e o sumario
+                    # montado eram do arquivo antigo -- Ctrl+F e o assistente
+                    # responderiam com paginas que nao existem mais.
+                    antigo = livro.get("caminho_pdf")
+                    threading.Thread(
+                        target=lambda: apagar_caches(livro["id_livro"], antigo),
+                        daemon=True).start()
                 self.banco.definir_caminho(livro["id_livro"], novo)
                 try:
                     meta = self.pdf_service.extrair_metadados(novo)
@@ -1282,7 +1428,8 @@ class TelaEstante(ctk.CTkFrame):
 
             # Grifos sao offsets de caractere: apontar para outra edicao
             # espalharia todos no lugar errado sem ninguem perceber.
-            if self.pdf_service.gerar_id_unico(novo) == livro["id_livro"]:
+            mesmo_arquivo = self.pdf_service.gerar_id_unico(novo) == livro["id_livro"]
+            if mesmo_arquivo:
                 aplicar()
             else:
                 Modais.confirmar(
@@ -1398,7 +1545,11 @@ class TelaEstante(ctk.CTkFrame):
         try:
             id_livro = self.pdf_service.gerar_id_unico(caminho)
             if self.banco.existe(id_livro):
-                self.banco.definir_caminho(id_livro, caminho)
+                # So reaponta se o arquivo conhecido sumiu: importar uma copia
+                # (pendrive, Downloads) nao pode tirar a estante do original.
+                atual = (self.banco.obter_livro(id_livro) or {}).get("caminho_pdf") or ""
+                if not os.path.exists(atual):
+                    self.banco.definir_caminho(id_livro, caminho)
                 estado["repetidos"] += 1
                 return
             if not self.desbloquear(caminho):
@@ -1740,8 +1891,30 @@ class TelaEstante(ctk.CTkFrame):
         return self._acao_dnd
 
     def _importar_soltos(self, caminhos):
-        arquivos = self._expandir_soltos(caminhos)
-        veio_pasta = any(os.path.isdir(c) for c in caminhos)
+        # Percorrer a pasta solta (os.walk) fora da thread da janela: numa
+        # pasta grande ou de rede a estante ficava congelada ate o fim.
+        def percorrer():
+            try:
+                arquivos = self._expandir_soltos(caminhos)
+                veio_pasta = any(os.path.isdir(c) for c in caminhos)
+            except Exception:
+                arquivos, veio_pasta = [c for c in caminhos if eh_livro(c)], False
+            C.na_ui(lambda: self._soltos_percorridos(arquivos, veio_pasta), self)
+
+        if any(not eh_livro(c) for c in caminhos):
+            try:
+                self.configure(cursor="watch")
+            except Exception:
+                pass
+            threading.Thread(target=percorrer, name="estante-soltos", daemon=True).start()
+        else:
+            self._soltos_percorridos(list(caminhos), False)
+
+    def _soltos_percorridos(self, arquivos, veio_pasta):
+        try:
+            self.configure(cursor="")
+        except Exception:
+            pass
         if veio_pasta and len(arquivos) > LIMITE_SEM_CONFIRMAR:
             # Soltar a pasta errada (Documentos inteiros) importava centenas
             # de livros de uma vez, sem chance de voltar atras.
@@ -1795,6 +1968,15 @@ class TelaEstante(ctk.CTkFrame):
             pass
         self.rodape.configure(text=self._sobreposicao)
         self._sobreposicao = None
+
+    def _abrir_ler_no_celular(self):
+        # Import tardio: o servidor e o leitor web so entram na memoria de
+        # quem usa o recurso.
+        try:
+            from ui.celular import abrir_ler_no_celular
+            abrir_ler_no_celular(self)
+        except Exception as erro:
+            C.Toast.mostrar(self, f"Não foi possível abrir: {C.mensagem_erro(erro)}", "erro")
 
     def _abrir_configuracoes(self):
         Modais.abrir_configuracoes(self, self.cfg, ao_mudar_tema=self.controlador.aplicar_tema)
@@ -1867,6 +2049,7 @@ class TelaEstante(ctk.CTkFrame):
             "<Delete>": lambda e: self._fora_de_campo(e, self._remover_selecionados),
             "<F1>": lambda e: self.abrir_atalhos(),
         }
+        self._ligacoes = C.com_caps_lock(self._ligacoes)
         for sequencia, funcao in self._ligacoes.items():
             raiz.bind(sequencia, funcao)
 

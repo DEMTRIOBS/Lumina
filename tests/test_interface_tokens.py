@@ -209,5 +209,37 @@ class TestBancoEstante(unittest.TestCase):
         self.assertGreaterEqual(livro["segundos_lidos"], 90)
 
 
+class TestCapituloAtual(unittest.TestCase):
+    """Capitulo mostrado na barra do leitor e quanto falta para ele acabar."""
+
+    def _leitor(self, capitulos, pagina):
+        import types
+        from ui.leitor import TelaLeitor
+        falso = types.SimpleNamespace(_capitulos=capitulos, pagina_atual=pagina,
+                                      documento=object())
+        falso._lista_de_capitulos = lambda: TelaLeitor._lista_de_capitulos(falso)
+        return TelaLeitor._capitulo_atual(falso)
+
+    CAPITULOS = [(0, 1, "Prefacio"), (4, 1, "Capitulo 1"), (6, 2, "1.1 Comeco"),
+                 (9, 2, "1.2 Meio"), (14, 1, "Capitulo 2")]
+
+    def test_antes_do_primeiro_capitulo(self):
+        self.assertEqual(self._leitor([(3, 1, "Capitulo 1")], 1), (None, None))
+
+    def test_secao_acaba_na_proxima_do_mesmo_nivel(self):
+        self.assertEqual(self._leitor(self.CAPITULOS, 7), ("1.1 Comeco", 1))
+
+    def test_subsecao_nao_encerra_o_capitulo(self):
+        # Pagina 5: dentro do Capitulo 1, antes da secao 1.1. O capitulo so
+        # acaba no Capitulo 2 (pagina 14), nao na subsecao da pagina 6.
+        self.assertEqual(self._leitor(self.CAPITULOS, 5), ("Capitulo 1", 8))
+
+    def test_ultima_secao_acaba_no_capitulo_seguinte(self):
+        self.assertEqual(self._leitor(self.CAPITULOS, 13), ("1.2 Meio", 0))
+
+    def test_ultimo_capitulo_nao_tem_fim_conhecido(self):
+        self.assertEqual(self._leitor(self.CAPITULOS, 20), ("Capitulo 2", None))
+
+
 if __name__ == "__main__":
     unittest.main()

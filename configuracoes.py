@@ -9,7 +9,7 @@ import os
 from core.paths import migrar_dados_locais, user_path
 
 APP_NOME = "Lumina"
-APP_VERSAO = "2.5"
+APP_VERSAO = "2.6"
 
 # ---------------------------------------------------------------- ARMAZENAMENTO
 migrar_dados_locais(
@@ -32,61 +32,62 @@ RAIO = {"sm": 6, "md": 10, "lg": 14, "pill": 999}
 
 # ---------------------------------------------------------------------- TEMAS
 TEMAS = {
-    # Identidade da arte do Lumina: azul-marinho profundo, violeta do simbolo
-    # como destaque e o branco quente do logotipo nos titulos.
+    # Cores do livro aberto da marca. Escuro: o azul-marinho do icone, o violeta
+    # da lombada como destaque e o ambar das paginas da direita nos titulos.
+    # Claro: o fundo quase branco da arte e o azul-marinho do nome "Lumina".
     "Escuro": {
         "modo": "dark",
-        "fundo": "#0A0F1C",
-        "superficie": "#111827",
-        "superficie_alt": "#1A2338",
-        "borda": "#273149",
-        "texto": "#ECEFF6",
-        "texto_suave": "#8F9BB8",
-        "destaque": "#8B7CF6",
-        "destaque_hover": "#7766EE",
+        "fundo": "#0B1024",
+        "superficie": "#131A36",
+        "superficie_alt": "#1D2549",
+        "borda": "#2C3560",
+        "texto": "#EEF0FA",
+        "texto_suave": "#9AA4CC",
+        "destaque": "#8B7FF7",
+        "destaque_hover": "#7468EE",
         "texto_destaque": "#FFFFFF",
-        "papel": "#0D1322",
-        "papel_texto": "#D9DFEB",
-        "papel_titulo": "#F6F1E7",
-        "grifo": "#5B3E68",
-        "grifo_texto": "#FCEFFF",
-        "busca": "#0E6E8C",
+        "papel": "#0E1430",
+        "papel_texto": "#DCE1F2",
+        "papel_titulo": "#FFE3B0",
+        "grifo": "#5E4470",
+        "grifo_texto": "#FFF1E0",
+        "busca": "#0F6F8F",
         "busca_texto": "#E9FBFF",
-        "perigo": "#EF4444",
-        "perigo_hover": "#C53030",
-        "sucesso": "#22C55E",
-        "cod_comentario": "#6B7C93",
+        "perigo": "#F0506E",
+        "perigo_hover": "#D03A58",
+        "sucesso": "#34D399",
+        "cod_comentario": "#8491B5",
         "cod_texto": "#A3D9A5",
-        "cod_numero": "#E8A87C",
-        "cod_palavra": "#7AA2F7",
-        "cod_funcao": "#C4A7E7",
+        "cod_numero": "#F2AD72",
+        "cod_palavra": "#6FB4F2",
+        "cod_funcao": "#B9A6F5",
     },
     "Claro": {
         "modo": "light",
-        "fundo": "#EEF1F6",
+        "fundo": "#F1F4FA",
         "superficie": "#FFFFFF",
-        "superficie_alt": "#E4E9F2",
-        "borda": "#D3DAE6",
-        "texto": "#141C2B",
-        "texto_suave": "#5A6880",
-        "destaque": "#6C5CE7",
-        "destaque_hover": "#5A4BD6",
+        "superficie_alt": "#E5E9F6",
+        "borda": "#D3D9EC",
+        "texto": "#0E1230",
+        "texto_suave": "#566083",
+        "destaque": "#5B50D6",
+        "destaque_hover": "#4A40BF",
         "texto_destaque": "#FFFFFF",
         "papel": "#FFFFFF",
-        "papel_texto": "#1B2432",
-        "papel_titulo": "#0A101C",
-        "grifo": "#FDE68A",
-        "grifo_texto": "#3B2F0B",
-        "busca": "#A5F3FC",
+        "papel_texto": "#1A1F3A",
+        "papel_titulo": "#0B1024",
+        "grifo": "#FFE2A8",
+        "grifo_texto": "#3B2A0B",
+        "busca": "#AEEBF7",
         "busca_texto": "#0C3B44",
-        "perigo": "#DC2626",
-        "perigo_hover": "#B91C1C",
-        "sucesso": "#16A34A",
-        "cod_comentario": "#7A8290",
-        "cod_texto": "#0A7D3F",
-        "cod_numero": "#B5651D",
-        "cod_palavra": "#1D4ED8",
-        "cod_funcao": "#7C3AED",
+        "perigo": "#D4264B",
+        "perigo_hover": "#B01C3C",
+        "sucesso": "#15803D",
+        "cod_comentario": "#636C8A",
+        "cod_texto": "#0A7038",
+        "cod_numero": "#A54C12",
+        "cod_palavra": "#2456C8",
+        "cod_funcao": "#6D3FD9",
     },
     "Sepia": {
         "modo": "light",
@@ -551,6 +552,38 @@ class _Tema:
 
 
 T = _Tema()
+
+# ------------------------------------------------------------- CORES DE GRIFO
+# Uma cor para cada tipo de marcacao (definicao, duvida, exemplo...): quem
+# decide o significado e o leitor. "padrao" e a cor de grifo do tema; as
+# outras sao matizes fixos misturados ao papel do tema ativo, para que o
+# texto continue legivel no claro e no escuro.
+CORES_GRIFO = (("padrao", "Cor do tema"), ("verde", "Verde"),
+               ("azul", "Azul"), ("laranja", "Laranja"))
+COR_GRIFO_PADRAO = "padrao"
+_MATIZ_GRIFO = {"verde": "#2EA043", "azul": "#2F81F7", "laranja": "#F0883E"}
+
+
+def normalizar_cor_grifo(cor):
+    """Cor desconhecida (banco antigo, NULL) cai na do tema."""
+    return cor if cor in _MATIZ_GRIFO else COR_GRIFO_PADRAO
+
+
+def cores_do_grifo(cor):
+    """(fundo, texto) do grifo `cor` no tema ativo, com contraste de leitura."""
+    matiz = _MATIZ_GRIFO.get(cor)
+    if matiz is None:
+        return T.grifo, T.grifo_texto
+    fundo = misturar(T.papel, matiz, 0.40 if T.modo == "dark" else 0.34)
+    texto = T.papel_texto
+    if contraste(texto, fundo) < 4.5:
+        texto = texto_sobre(fundo)
+    return fundo, texto
+
+
+def amostra_cor_grifo(cor):
+    """Cor cheia para o botao da barra de selecao (bolinha da cor)."""
+    return _MATIZ_GRIFO.get(cor) or T.grifo
 
 # ------------------------------------------------------------------- TIPOGRAFIA
 # Fontes de leitura: nome exibido -> familia real instalada no Windows.

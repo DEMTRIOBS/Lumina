@@ -352,5 +352,55 @@ class TestEstatisticas(BaseBanco):
         self.assertEqual(revisao.contar_pendentes(hoje=HOJE), 0)
 
 
+class TestMetaDiaria(BaseBanco):
+    def _ler(self, minutos, dia=HOJE):
+        self.banco.registrar_leitura_diaria("L1", minutos * 60, 0, dia.isoformat())
+
+    def test_nasce_desligada_e_nunca_avisa(self):
+        self.assertEqual(revisao.meta_diaria(), 0)
+        self._ler(300)
+        self.assertIsNone(revisao.conferir_meta(hoje=HOJE))
+        self.assertFalse(revisao.meta_cumprida(0, 99999))
+
+    def test_valor_invalido_vira_faixa_segura(self):
+        self.assertEqual(revisao.definir_meta_diaria("abc"), 0)
+        self.assertEqual(revisao.definir_meta_diaria(-5), 0)
+        self.assertEqual(revisao.definir_meta_diaria(100000), revisao.META_MAXIMA)
+        self.assertEqual(revisao.definir_meta_diaria("20"), 20)
+        self.assertEqual(revisao.meta_diaria(), 20)
+
+    def test_avisa_uma_vez_no_dia_em_que_cumpre(self):
+        revisao.definir_meta_diaria(20)
+        self._ler(15)
+        self.assertIsNone(revisao.conferir_meta(hoje=HOJE))
+        # 15 min gravados + 5 min da sessao aberta, ainda nao gravados.
+        self.assertEqual(revisao.conferir_meta(5 * 60, hoje=HOJE), 20)
+        self.assertIsNone(revisao.conferir_meta(30 * 60, hoje=HOJE))
+        # No dia seguinte a conta recomeca.
+        amanha = HOJE + dt.timedelta(days=1)
+        self.assertIsNone(revisao.conferir_meta(hoje=amanha))
+        self._ler(20, amanha)
+        self.assertEqual(revisao.conferir_meta(hoje=amanha), 20)
+
+    def test_trocar_a_meta_libera_o_aviso_de_novo(self):
+        revisao.definir_meta_diaria(10)
+        self._ler(12)
+        self.assertEqual(revisao.conferir_meta(hoje=HOJE), 10)
+        revisao.definir_meta_diaria(30)
+        self.assertIsNone(revisao.conferir_meta(hoje=HOJE))
+        self.assertEqual(revisao.conferir_meta(18 * 60, hoje=HOJE), 30)
+
+    def test_estatisticas_trazem_meta_hoje_e_dias_cumpridos(self):
+        revisao.definir_meta_diaria(20)
+        self._ler(25)
+        self._ler(20, HOJE - dt.timedelta(days=1))
+        self._ler(19, HOJE - dt.timedelta(days=2))
+        est = revisao.estatisticas(7, hoje=HOJE)
+        self.assertEqual(est.meta_minutos, 20)
+        self.assertEqual(est.segundos_hoje, 25 * 60)
+        self.assertEqual(revisao.dias_com_meta(est.dias, est.meta_minutos), 2)
+        self.assertEqual(revisao.dias_com_meta(est.dias, 0), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

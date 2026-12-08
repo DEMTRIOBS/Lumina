@@ -1,13 +1,13 @@
 <div align="center">
 
-<img src="arte/lumina@2x.png" alt="Lumina — PDF Reader" width="720">
+<img src="arte/lumina@2x.png" alt="Lumina — leitor de livros nativos" width="720">
 
 Transforma PDF e EPUB em um livro de verdade para ler em tela dividida.
 
 [![CI](https://github.com/DEMTRIOBS/Lumina/actions/workflows/ci.yml/badge.svg)](https://github.com/DEMTRIOBS/Lumina/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/DEMTRIOBS/Lumina?label=download)](https://github.com/DEMTRIOBS/Lumina/releases/latest)
-![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0B1120)
-![Python](https://img.shields.io/badge/Python-3.13-8B7CF6)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0B1024)
+![Python](https://img.shields.io/badge/Python-3.13-6A58DC)
 
 <br><img src="docs/capturas/estante.png" alt="Estante do Lumina" width="820">
 
@@ -304,6 +304,17 @@ botão Cancelar descarta.
 Selecionar texto faz surgir uma barra flutuante com grifar, apagar grifo,
 copiar, anotar e enviar ao assistente.
 
+**Grifos em quatro cores** — a cor do tema (`Ctrl+H`) e as bolinhas verde, azul
+e laranja ao lado do botão de grifar. O significado é seu (definição, dúvida,
+exemplo…). Grifar por cima de um grifo troca a cor dele sem perder o cartão de
+revisão, e a exportação para Markdown leva a cor junto (🟢 🔵 🟠).
+
+**Meta diária de leitura** — em *Revisão e estatísticas* (`Ctrl+R`) →
+Estatísticas, escolha quantos minutos por dia quer ler. A aba mostra o
+progresso de hoje, em quantos dias do mês a meta foi cumprida e a linha da
+meta no gráfico; durante a leitura, um aviso aparece uma única vez no dia,
+quando a meta é atingida.
+
 ---
 
 ## Leitura em voz alta
@@ -316,6 +327,106 @@ tem sessão própria no mixer. Acima disso o áudio é sintetizado em arquivo,
 normalizado pelo pico e amplificado com limitador — sobe bastante sem distorcer.
 Esse preparo leva alguns segundos numa página inteira e acontece **em segundo
 plano**: a leitura continua rolando enquanto o áudio é preparado.
+
+---
+
+## Ler no celular
+
+Continue no celular o livro que você estava lendo no computador — sem
+instalar aplicativo, sem conta e sem internet. O Lumina abre um pequeno
+servidor **dentro da sua rede Wi‑Fi** e o celular lê pelo navegador.
+
+1. No computador, clique no ícone de celular no topo da estante (**Ler no celular**) e ligue a chave.
+2. Aponte a câmera do celular para o **QR Code** (ou digite o endereço
+   mostrado). Os dois aparelhos precisam estar no mesmo Wi‑Fi.
+3. Na primeira vez o Windows pergunta se o Lumina pode usar a rede: escolha
+   **Permitir**.
+
+No celular aparece a mesma estante, com capas, progresso, busca e o atalho
+**Continuar lendo**. Dá para ordenar os livros (recentes, título, autor ou
+progresso) e ver só os de uma pasta. O leitor é feito para o toque:
+
+- texto recomposto para a largura da tela, com as figuras no lugar e o código
+  com realce (rolando de lado, sem quebrar a página);
+- **rolagem ou páginas**: em "Aa", escolha entre rolar o texto ou virar
+  páginas tocando nas laterais da tela (ou deslizando o dedo);
+- **tela cheia**: o botão no canto do rodapé esconde a barra do navegador. No
+  iPhone, use Compartilhar › **Adicionar à Tela de Início** — o Lumina passa a
+  abrir em tela cheia, como um aplicativo;
+- **busca no livro** (lupa): não diferencia acentos nem maiúsculas, mostra o
+  trecho e a página de cada resultado e leva até ele com um toque;
+- **marcadores**: o ícone de fita no topo marca ou desmarca a página;
+- **grifos**: selecione um trecho e escolha a cor; toque num grifo para trocar
+  a cor ou apagar. Os grifos e as notas feitos no computador aparecem aqui, e
+  os feitos no celular aparecem no computador (e na revisão);
+- **ouvir** (fones): o celular lê em voz alta com a voz do próprio aparelho,
+  destaca o parágrafo que está lendo e segue pelas páginas. A velocidade
+  vai de 0,8× a 2×. A voz depende do celular — se ele não tiver voz em português
+  instalada, o botão não aparece ou a leitura sai com sotaque;
+- temas claro, sépia, escuro e noturno (ou seguindo o do aparelho), tamanho da
+  letra, entrelinha, quatro fontes, margens, espaço entre parágrafos,
+  alinhamento, hifenização e um controle para **reduzir o brilho** além do
+  mínimo do aparelho — as escolhas ficam guardadas no celular;
+- sumário com as abas **Marcadores** e **Grifos**, barra de progresso com
+  salto para qualquer página, notas de rodapé num toque e figuras em tela
+  cheia com zoom de pinça;
+- um toque no meio da tela esconde ou mostra os controles; ao rolar, eles
+  somem sozinhos.
+
+O navegador do celular não deixa uma página aberta pelo Wi‑Fi de casa impedir
+a tela de apagar. Para leituras longas (ou para ouvir o livro), aumente o
+tempo de bloqueio de tela nos ajustes do aparelho.
+
+**A posição é a mesma nos dois lados**: a página em que você parou no celular
+é a que o computador abre, e vice-versa. O tempo lido no celular também entra
+nas estatísticas e na meta diária.
+
+Livros digitalizados (só imagem) aparecem como páginas — ou como texto, se o
+OCR do Windows estiver disponível. PDF com senha abre no celular se a senha já
+tiver sido lembrada no computador.
+
+### Privacidade e segurança
+
+- O servidor fica **desligado** até você ligar e só existe enquanto o Lumina
+  está aberto. Pelo Wi‑Fi nada sai da sua rede: nenhum serviço externo é
+  chamado (o acesso pela internet, abaixo, é uma escolha à parte).
+- **Só entra aparelho pareado pelo QR code.** O código do QR vale para um
+  aparelho só e por 10 minutos; depois de usado, a janela mostra outro.
+- Cada aparelho recebe a **sua própria chave**, guardada onde nenhuma página
+  consegue ler. Ela **troca sozinha** a cada hora de uso. Se uma chave já
+  trocada reaparecer (sinal de que foi copiada), o aparelho é bloqueado na
+  hora e o computador avisa.
+- A janela **Ler no celular** lista os aparelhos que podem entrar, com
+  **Remover** em cada um e **Desconectar todos**. Aparelho sem uso por 30
+  dias sai da lista. O próprio celular mostra como está conectado e tem
+  "Desconectar este aparelho".
+- Quem insiste sem chave é barrado por alguns minutos.
+- O celular não consegue mexer nos arquivos nem na estante: só lê os livros
+  e grava a posição de leitura, os marcadores e os grifos.
+- Use em redes de confiança (a de casa). A conversa entre os aparelhos não é
+  cifrada (HTTP), como em qualquer serviço local desse tipo.
+
+### Ler fora de casa (acesso pela internet)
+
+Na mesma janela, a chave **Acesso pela internet** cria um endereço público
+temporário (https) para a sua biblioteca. Serve para ler pelos dados móveis
+ou em outro Wi‑Fi. O computador precisa ficar ligado, com o Lumina aberto.
+
+- Valem as mesmas travas: só entra aparelho pareado pelo QR code da janela.
+  O pareamento do Wi‑Fi não vale pela internet, nem o contrário.
+- O endereço é fornecido pela Cloudflare (túnel "trycloudflare"), e o tráfego
+  passa pelos servidores dela.
+- **O endereço muda toda vez que você liga**, e os aparelhos pareados pela
+  internet precisam ler o QR code de novo. Por isso o acesso pela internet
+  não volta sozinho quando o Lumina é reaberto.
+- Na primeira vez o Lumina baixa o programa de túnel da Cloudflare (55 MB),
+  da página oficial, e só o aceita se o arquivo conferir com o publicado.
+- Desligue quando não for ler fora de casa.
+
+Não abriu? Confira se os dois estão no mesmo Wi‑Fi (e não na rede de
+convidados), se a rede do computador está marcada como **Privada** no Windows
+e se nenhuma VPN está ligada. Com mais de uma rede no computador, a janela
+deixa escolher qual endereço mostrar.
 
 ---
 
@@ -510,6 +621,24 @@ Tudo em `%APPDATA%\Lumina\`:
 
 Abrir um PDF pelo **"Abrir com → Lumina"** do Windows (ou arrastá-lo sobre o
 `.exe`) já adiciona o livro à estante e abre na leitura.
+
+### Backup e restauração
+
+Em **⚙ Configurações → Sobre → Seus dados**:
+
+- **Fazer backup…** grava um único `.zip` com progresso, grifos, anotações,
+  marcadores, cartões de revisão, pastas, preferências e capas. Os livros em
+  si (PDF/EPUB) não entram — são grandes e já estão em outro lugar — e as
+  chaves de API e senhas de PDF também não: elas são cifradas para a sua conta
+  do Windows e um `.zip` é feito para circular.
+- **Restaurar…** confere o arquivo, mostra o que há nele e agenda a troca para
+  a próxima abertura do Lumina. A biblioteca anterior fica guardada em
+  `meu_leitor.antes-da-restauracao.db`, e as chaves de API do computador
+  atual são mantidas.
+
+Trocou de computador? Restaure o backup e adicione os livros de novo (ou
+reaponte o caminho na estante): como cada livro é reconhecido pelo conteúdo,
+progresso e grifos reaparecem.
 
 Atualizar o `.exe` **não** apaga nada. Livros são identificados pelo conteúdo do
 arquivo, então mover ou renomear o PDF preserva progresso e anotações. Se o

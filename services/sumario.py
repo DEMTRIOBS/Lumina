@@ -314,6 +314,9 @@ def sumario_impresso(doc):
 
 
 # ------------------------------------------------------ sumario pelos titulos
+_DESISTE_ESCANEADO = 60
+
+
 def sumario_por_titulos(motor, cancelar=None, pausa=0.002):
     """Titulos que o motor reconhece no livro inteiro (fallback caro).
 
@@ -338,6 +341,12 @@ def sumario_por_titulos(motor, cancelar=None, pausa=0.002):
                 continue
             itens.append([max(1, min(3, bloco.nivel or 2)), titulo, numero + 1])
             vistos[normalizar(titulo)] += 1
+        # Livro escaneado: cada pagina passa pelo OCR. Sessenta paginas sem
+        # um titulo sequer e sinal de que o OCR nao distingue titulos neste
+        # livro -- seguir ate o fim custava minutos para devolver nada.
+        if (not itens and numero >= _DESISTE_ESCANEADO
+                and getattr(motor, "escaneado_com_texto", False)):
+            return []
         if pausa:
             time.sleep(pausa)
     # Titulo que aparece em muitas paginas e cabecalho corrido, nao secao; e
@@ -377,6 +386,19 @@ def obter(documento):
             itens = []
         # "pendente": nao ha impresso; os titulos ainda serao montados.
         return _gravar_cache(caminho, "impresso" if itens else "pendente", itens)["itens"]
+
+
+def disponivel(documento):
+    """O sumario que ja esta pronto (embutido ou guardado), sem montar nada.
+
+    Para quem roda na interface a cada virada de pagina (capitulo atual na
+    barra): `obter` pode ler o sumario impresso na hora, e isso leva tempo.
+    """
+    toc = embutido(documento)
+    if toc:
+        return toc
+    guardado = _ler_cache(getattr(documento, "name", "") or "")
+    return (guardado or {}).get("itens") or []
 
 
 def origem(documento):

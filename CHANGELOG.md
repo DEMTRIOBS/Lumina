@@ -1,5 +1,144 @@
 # Changelog
 
+## 2.6 — 2026-12-08
+
+### Recursos novos
+- **Grifos em cores:** além da cor do tema, verde, azul e laranja — nas
+  bolinhas da barra de seleção. Grifar por cima de um grifo troca a cor dele.
+  As cores saem na exportação em Markdown.
+- **Meta diária de leitura** (10 a 60 min) na tela de revisão, com linha da
+  meta no gráfico e aviso discreto quando ela é cumprida.
+- **Backup e restauração** (Configurações › Sobre › Seus dados): um arquivo
+  com a estante, grifos, notas, cartões e capas. Chaves de API e senhas de
+  PDF nunca entram no backup; a restauração guarda o banco anterior.
+
+### Ler no celular
+- Ícone de celular no topo da estante: o Lumina liga um pequeno servidor na
+  rede de casa e mostra um QR code. O celular abre, no navegador, a estante
+  e um leitor feito para toque (rolagem contínua, temas claro/sépia/escuro,
+  fonte e entrelinha, sumário, salto de página, imagens em tela cheia).
+- A página em que você parou é a mesma no computador e no celular.
+- **Tela cheia** no celular (botão no rodapé do leitor; no iPhone, pelo
+  "Adicionar à Tela de Início") e leitura imersiva: as barras somem ao
+  rolar e voltam com um toque no meio da tela.
+- **Busca dentro do livro**, sem diferenciar acentos nem maiúsculas: a lista
+  mostra o trecho e a página, e o toque leva ao lugar com o termo destacado.
+- **Marcadores, grifos e notas** são os mesmos do computador: marque a
+  página, grife selecionando o texto (quatro cores), troque a cor ou apague
+  com um toque, e veja tudo nas abas "Marcadores" e "Grifos" do sumário.
+- **Ouvir:** o celular lê o livro em voz alta com a voz do próprio aparelho,
+  destacando o parágrafo e seguindo pelas páginas, com velocidade de 0,8× a 2×.
+- **Mais opções no "Aa":** leitura em páginas (toque nas laterais ou
+  deslize, sem linha cortada) ou em rolagem, margens, espaço entre
+  parágrafos, alinhamento, hifenização, mais duas fontes e um controle para
+  reduzir o brilho da tela.
+- **Estante do celular:** ordenar por recentes, título, autor ou progresso,
+  e filtrar pelas pastas da estante do computador.
+- O que você marca ou grifa no celular aparece na hora no livro aberto no
+  computador.
+- **Ler fora de casa:** a chave "Acesso pela internet" cria um endereço
+  https temporário (túnel da Cloudflare) para ler pelos dados móveis ou em
+  outro Wi-Fi. O endereço muda a cada vez que é ligado e não religa sozinho.
+- **Travas de acesso:** só entra aparelho pareado pelo QR code. O código do
+  QR vale para um aparelho e por 10 minutos; cada aparelho tem a sua chave,
+  que troca sozinha a cada hora de uso; chave já trocada que reaparece
+  bloqueia o aparelho e avisa no computador; quem insiste sem chave é
+  barrado por alguns minutos. A janela lista os aparelhos, com "Remover" e
+  "Desconectar todos". O endereço com código fixo das versões anteriores
+  deixou de valer: leia o QR code de novo uma vez.
+- Ligou uma vez, fica ligado: o leitor de celular sobe junto com o Lumina
+  nas próximas aberturas, até você desligar — o atalho da tela inicial do
+  telefone funciona sem abrir janela nenhuma no computador.
+- Desligado por padrão; só atende aparelho pareado pelo QR code.
+
+### Aparência
+- **Marca nova:** o livro aberto do Lumina no ícone da janela e do
+  programa, na abertura, no "Sobre" e no ícone do leitor do celular.
+  Configurações, revisão e as demais janelas também levam o símbolo na
+  barra de título (antes mostravam um ícone genérico).
+- **Cores do livro:** os temas Escuro e Claro usam a paleta da marca —
+  azul-marinho do ícone, violeta da lombada, âmbar nos títulos (Escuro) e o
+  fundo claro com o azul-marinho do nome (Claro). A barra de progresso
+  percorre as cores das páginas, do ciano ao âmbar. Sépia, Noturno e Alto
+  Contraste não mudam.
+- **Estante:** capas em moldura de tamanho fixo e título com duas linhas
+  reservadas — os cartões de uma linha ficam alinhados. Faixa "Continuar
+  lendo" no topo, com o último livro em andamento.
+- **Sumário:** o capítulo em que a leitura está ganha fundo destacado.
+- **Onde estou:** a barra do leitor mostra, ao lado do título, o capítulo
+  em que a leitura está; o rodapé diz quanto falta para o capítulo acabar
+  ("capítulo: ~6 min"), além do tempo do livro.
+- **Painel Aparência (Aa):** mais largo — os textos não saem mais cortados
+  — e na ordem de uso: tema, letra, modo de virar a página, e só no fim as
+  escolhas de cada livro. Os botões de tema mostram a cor de cada um.
+- **Código:** a caixa de código não cola mais no parágrafo de cima.
+
+### Qualidade da leitura (motor de texto)
+- Parágrafos de EPUB não saem mais fundidos: o recuo de primeira linha abre
+  parágrafo novo.
+- O hífen de fim de linha fica quando é da palavra ("usá-la", "chama-se",
+  endereços como "getting-started-with-sql") e só sai quando é da quebra.
+- Travessão: fala de diálogo é parágrafo, não item de lista; travessão que
+  cai no começo da linha no meio da frase não parte mais o parágrafo.
+- EPUB: a análise do livro enxergava zero linhas (tamanho de página
+  infinito) — títulos, listas e diálogo passam a ser reconhecidos.
+- Cabeçalho repetido colado no texto: não apaga mais menção de verdade
+  ("O Casa do Código Futebol Clube") nem linhas de código que se repetem
+  nos exemplos ("var ano = 2012;").
+- Busca e índice funcionam em livro escaneado (usam o texto do OCR).
+- Capa e páginas só de imagem em livro com texto de verdade saem como
+  imagem, em vez de passar pelo OCR e virar texto sem sentido.
+- Notas de rodapé com asterisco são notas (não itens de lista) e ficam
+  ligadas à chamada; expoentes e índices sem nota viram x², f₇.
+- Legendas de figura e tabela ("Figura 3.2 – …") saem como legenda, e não
+  coladas no parágrafo vizinho.
+- EPUB: mais ligaduras consertadas ("infinito", "Última"). Os EPUBs são
+  repaginados uma vez na próxima abertura (mesmas páginas).
+- Livro convertido sem estrutura: números de página soltos e cabeçalhos
+  repetidos saem do texto; o título da seção volta inteiro quando o
+  cabeçalho da página permite ("3.6 Descubra quantos dias…").
+- **Tabelas** com grade aparecem como tabela (recorte da página, na cor do
+  tema), em vez de células embaralhadas no meio do texto.
+- Seção cujo título vinha colado no parágrafo ("2.5" sozinho numa linha):
+  o título volta inteiro, lido do sumário impresso do livro, mesmo quando
+  o número fica no fim de uma página e o título abre a seguinte.
+- Código em letra menor que o texto (sem fonte monoespaçada) é reconhecido
+  como código, com o recuo refeito.
+- EPUB que não pode ser repaginado abre direto e o Lumina lembra disso: não
+  tenta a conversão (demorada) de novo a cada abertura.
+
+### Correções
+- Tempo de leitura: para de contar após 5 min sem atividade e é gravado a
+  cada minuto (não se perde se o programa fechar de mau jeito).
+- Atalhos funcionam com Caps Lock ligado.
+- Preferência de tipografia escolhida pela pessoa vence o ajuste automático
+  do tipo de livro.
+- Remover parte de um grifo mantém o cartão e a cor do restante; grifos
+  longos (até 8.000 caracteres) não são mais cortados em 400.
+- Reimportar um livro só troca o caminho se o arquivo antigo sumiu; trocar
+  por outro arquivo limpa os caches do anterior.
+- Fechar o programa fecha antes as janelas filhas (revisão, modais); banco
+  inacessível mostra uma mensagem em vez de falhar em silêncio.
+- **Uma janela só:** abrir um segundo Lumina (ou "Abrir com" com o programa
+  aberto) entrega o livro à janela que já está aberta, em vez de subir duas
+  cópias gravando no mesmo banco. Vários arquivos de uma vez entram todos na
+  estante. O instalador avisa se o programa estiver aberto.
+- Fechar a busca cancela a busca em andamento; a narração para ao fechar o
+  livro; a rolagem restaurada não pula para a página errada.
+
+### Desempenho
+- Abrir um livro pela segunda vez é imediato: a análise que o Lumina faz
+  ao abrir (de 0,4 a 2,6 s, conforme o livro) fica guardada e só é refeita
+  se o arquivo mudar ou o programa for atualizado.
+- Abertura ~0,7 s mais rápida: a biblioteca de rede só é carregada quando o
+  dicionário ou a IA são usados.
+- Estante em unidade de rede ou pendrive: conferir se cada arquivo existe e
+  percorrer uma pasta solta não param mais a janela.
+- Sumário com centenas de entradas abre na hora (montado em lotes).
+- Livro escaneado: páginas sem marca d'água não decodificam mais as imagens
+  só para compará-las, e a montagem do sumário por títulos desiste cedo
+  quando o OCR não distingue títulos (antes levava minutos para nada).
+
 ## 2.5 — 2026-12-07
 
 ### Revisão de usabilidade (heurísticas de Nielsen aplicadas ao app todo)

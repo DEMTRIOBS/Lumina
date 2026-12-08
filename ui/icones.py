@@ -38,6 +38,7 @@ _MAPA = {
     "mais_opcoes":   ("E712", "⋯"),
     "adicionar":     ("E710", "＋"),
     "config":        ("E713", "⚙"),
+    "celular":       ("E8EA", "▯"),
     "grifar":        ("EC24", "▰"),
     "apagar_grifo":  ("E75C", "▱"),
     "copiar":        ("E8C8", "⧉"),

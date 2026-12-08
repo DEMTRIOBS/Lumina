@@ -24,7 +24,7 @@ def passo(texto):
 
 
 def preparar_icone():
-    """Cria app.ico multi-resolucao a partir do logo vetorial."""
+    """Cria app.ico multi-resolucao a partir do simbolo da marca."""
     passo("Gerando icone")
     destino = os.path.join(RAIZ, "app.ico")
     try:
@@ -52,13 +52,15 @@ def preparar_splash():
         from PIL import Image, ImageDraw, ImageFont
 
         sys.path.insert(0, RAIZ)
-        from core.branding import carregar_arte, carregar_logo
+        from core.branding import (COR_FUNDO_ARTE, COR_FUNDO_MARCA, COR_TEXTO_ARTE,
+                                   carregar_arte, carregar_logo)
 
         arte = carregar_arte(452)
         if arte is not None:
-            # A propria arte nova e o splash: so ganha a faixa "carregando".
+            # A propria arte e o splash: so ganha a faixa "carregando", na
+            # cor do fundo claro dela.
             largura, altura = arte.width, arte.height + 34
-            fundo = Image.new("RGBA", (largura, altura), "#0B1120")
+            fundo = Image.new("RGBA", (largura, altura), COR_FUNDO_ARTE)
             fundo.alpha_composite(arte, (0, 0))
             desenho = ImageDraw.Draw(fundo)
             try:
@@ -68,15 +70,15 @@ def preparar_splash():
             texto = "carregando…"
             caixa = desenho.textbbox((0, 0), texto, font=fonte)
             desenho.text(((largura - (caixa[2] - caixa[0])) // 2, arte.height + 8),
-                         texto, font=fonte, fill="#8F9BB8")
+                         texto, font=fonte, fill=COR_TEXTO_ARTE)
             fundo.convert("RGB").save(destino)
             print(f"  {destino}")
             return destino
 
         largura, altura = 380, 300
-        fundo = Image.new("RGBA", (largura, altura), "#0B1120")
+        fundo = Image.new("RGBA", (largura, altura), COR_FUNDO_MARCA + (255,))
         desenho = ImageDraw.Draw(fundo)
-        desenho.rectangle([0, 0, largura - 1, altura - 1], outline="#26334A", width=1)
+        desenho.rectangle([0, 0, largura - 1, altura - 1], outline="#2C3560", width=1)
 
         logo = carregar_logo(128)
         if logo is not None:

@@ -37,6 +37,8 @@ from configuracoes import (ALTURA_LINHA_PADRAO, APP_NOME, ESP, FONTE_UI,
                            TAMANHO_FONTE_PADRAO,
                            TEMA_PERSONALIZADO, TEMAS, contraste, misturar,
                            preset_render, texto_sobre,
+                           CORES_GRIFO, COR_GRIFO_PADRAO, amostra_cor_grifo,
+                           cores_do_grifo, normalizar_cor_grifo,
                            VELOCIDADE_ROLAGEM_PADRAO)
 from ia import roteador
 from ia.manager import AIManager
@@ -61,6 +63,15 @@ from ui.modais import Modais
 # Caractere-objeto: reserva exatamente 1 posicao de indice para cada imagem,
 # mantendo o alinhamento entre deslocamento salvo e indice do widget.
 MARCA_IMAGEM = "￼"
+
+
+def _tag_grifo(cor):
+    """Tag do widget para o grifo de cada cor ("grifo" e a do tema)."""
+    cor = normalizar_cor_grifo(cor)
+    return "grifo" if cor == COR_GRIFO_PADRAO else f"grifo_{cor}"
+
+
+_TAGS_GRIFO = tuple(_tag_grifo(cor) for cor, _ in CORES_GRIFO)
 
 # Tempo que a oferta de desfazer fica na tela depois de aplicar uma sugestao.
 # Longo o bastante para ler a pagina e perceber que nao gostou; curto o
@@ -274,6 +285,15 @@ class TelaLeitor(ctk.CTkFrame):
         self._margem_memo = ESP['md']
         self._inicio_pagina = None
         self._segundos_pendentes = 0.0
+        # Tempo de leitura so conta com gente na frente: qualquer tecla,
+        # clique, roda ou movimento do mouse na janela renova a atividade.
+        self._ultima_atividade = time.time()
+        for evento in ("<Key>", "<Button>", "<MouseWheel>", "<Motion>"):
+            try:
+                self.controlador.bind(evento, self._marcar_atividade, add="+")
+            except Exception:
+                pass
+        self.after(self._INTERVALO_GRAVACAO_MS, self._gravar_periodicamente)
         self._popover = None
         # Fila thread-safe: threads de trabalho nunca tocam no Tk. Elas
         # depositam a funcao aqui e a thread da interface executa.
@@ -351,8 +371,15 @@ class TelaLeitor(ctk.CTkFrame):
         self.btn_voltar = C.botao_icone(esquerda, "voltar", self.voltar, "Voltar a biblioteca (Alt+←)")
         self.btn_voltar.pack(side="left")
 
-        self.lbl_titulo = C.rotulo(self.barra_topo, "", 13, "bold", "texto")
-        self.lbl_titulo.grid(row=0, column=1, sticky="w", padx=ESP["sm"])
+        # Titulo do livro e, ao lado, o capitulo em que a leitura esta:
+        # responde "onde estou?" sem abrir o sumario.
+        self.caixa_titulo = C.quadro(self.barra_topo, "transparent")
+        self.caixa_titulo.grid(row=0, column=1, sticky="ew", padx=ESP["sm"])
+        self.lbl_titulo = C.rotulo(self.caixa_titulo, "", 13, "bold", "texto")
+        self.lbl_titulo.pack(side="left")
+        self.lbl_capitulo = C.rotulo(self.caixa_titulo, "", 11, "normal", "texto_suave")
+        self.lbl_capitulo.pack(side="left", padx=(ESP["sm"], 0))
+        self._capitulos = None
 
         direita = C.quadro(self.barra_topo, "transparent")
         direita.grid(row=0, column=2, sticky="e", padx=(0, ESP["sm"]), pady=ESP["xs"])
@@ -704,6 +731,22 @@ class TelaLeitor(ctk.CTkFrame):
         ):
             C.botao_icone(self.barra_selecao, icone, comando, dica, tamanho=32).pack(
                 side="left", padx=2, pady=3)
+            if icone == "grifar":
+                self._construir_cores_de_grifo()
+
+    def _construir_cores_de_grifo(self):
+        """Bolinhas ao lado do grifar: um clique grifa a selecao naquela cor
+        (ou troca a cor do grifo que ja esta ali)."""
+        for cor, nome in CORES_GRIFO:
+            if cor == COR_GRIFO_PADRAO:
+                continue
+            amostra = amostra_cor_grifo(cor)
+            bolinha = ctk.CTkButton(
+                self.barra_selecao, text="", width=18, height=18, corner_radius=9,
+                fg_color=amostra, hover_color=misturar(amostra, "#FFFFFF", 0.25),
+                border_width=0, command=lambda c=cor: self.grifar_selecao(cor=c))
+            bolinha.pack(side="left", padx=2, pady=3)
+            bolinha._dica = C.Tooltip(bolinha, f"Grifar em {nome.lower()}")
 
     # =====================================================================
     # CICLO DE VIDA DO LIVRO
@@ -786,6 +829,8 @@ class TelaLeitor(ctk.CTkFrame):
         titulo = livro.get("titulo") or "Sem título"
         curto = titulo if len(titulo) <= 52 else titulo[:50] + "…"
         self.lbl_titulo.configure(text=curto)
+        self.lbl_capitulo.configure(text="")
+        self._capitulos = None
         self.controlador.title(f"{titulo} — {APP_NOME}")
 
         self.media_palavras = self.pdf_service.contar_palavras_amostra(documento)
@@ -829,7 +874,8 @@ class TelaLeitor(ctk.CTkFrame):
         # Volta ao paragrafo exato em que a leitura parou, nao so a pagina.
         rolagem = int(livro.get("rolagem") or 0)
         if rolagem > 0:
-            self.after(60, lambda: self._restaurar_rolagem(id_livro, rolagem))
+            pagina_salva = self.pagina_atual
+            self.after(60, lambda: self._restaurar_rolagem(id_livro, rolagem, pagina_salva))
         self.aplicar_modo_virada()
         self._retomar_cronometro()
         # Depois da primeira pagina na tela: catalogar nao pode atrasar a leitura.
@@ -860,6 +906,13 @@ class TelaLeitor(ctk.CTkFrame):
         """Fecha o documento e grava o que estiver pendente."""
         self.parar_rolagem()
         self.narrador.parar()
+        # parar() nao avisa o fim: sem isto o botao seguia em "pause", aceso,
+        # no livro seguinte.
+        self._narracao_terminou()
+        # Pedidos de montagem do livro que esta fechando nao valem no proximo:
+        # ele abriria pelo fim da pagina, ou montando centenas de paginas.
+        self._entrar_pelo_fim = False
+        self._estender_ate = None
         for tarefa in getattr(self, "_tarefas_agendadas", ()):
             try:
                 self.after_cancel(tarefa)
@@ -955,13 +1008,45 @@ class TelaLeitor(ctk.CTkFrame):
     def _retomar_cronometro(self):
         self._inicio_pagina = time.time()
 
+    # Quanto tempo sem tocar no teclado ou no mouse ainda conta como leitura
+    # (uma pagina densa se le parado). Livro esquecido aberto no almoco, ou
+    # minimizado a tarde toda, somava horas ao tempo lido, as estatisticas e
+    # a meta do dia.
+    _TETO_OCIOSO = 300
+    # O tempo era gravado so ao fechar o livro: se o Windows desligasse ou o
+    # processo morresse, a sessao inteira (e a posicao) se perdia.
+    _INTERVALO_GRAVACAO_MS = 60_000
+
+    def _marcar_atividade(self, _=None):
+        self._ultima_atividade = time.time()
+
+    def _tempo_em_aberto(self):
+        """Segundos lidos desde a ultima retomada, sem o tempo ocioso."""
+        if self._inicio_pagina is None:
+            return 0.0
+        ate = min(time.time(), self._ultima_atividade + self._TETO_OCIOSO)
+        return max(0.0, ate - self._inicio_pagina)
+
     def _pausar_cronometro(self, gravar=False):
         if self._inicio_pagina is not None:
-            self._segundos_pendentes += time.time() - self._inicio_pagina
+            self._segundos_pendentes += self._tempo_em_aberto()
             self._inicio_pagina = None
         if gravar and self.id_livro and self._segundos_pendentes >= 1:
             self.banco.somar_tempo_leitura(self.id_livro, int(self._segundos_pendentes))
             self._segundos_pendentes = 0.0
+
+    def _gravar_periodicamente(self):
+        try:
+            if self.id_livro and self.documento and self._inicio_pagina is not None:
+                self._pausar_cronometro(gravar=True)
+                self._retomar_cronometro()
+                self._gravar_rolagem()
+        except Exception as erro:
+            print(f"[Leitor] Gravacao periodica: {erro}")
+        try:
+            self.after(self._INTERVALO_GRAVACAO_MS, self._gravar_periodicamente)
+        except Exception:
+            pass
 
     # ================================================ PREFERENCIAS DO LIVRO
     # Cada livro pode ter tipografia propria. Coluna nula = seguir o global.
@@ -973,13 +1058,26 @@ class TelaLeitor(ctk.CTkFrame):
         coluna = self._MAPA_PREF.get(chave)
         if coluna and self.prefs_livro.get(coluna) not in (None, ""):
             return self.prefs_livro[coluna]
-        if self.motor is not None:
+        # O preset do modo (prosa, programacao...) e so o ponto de partida:
+        # quando a pessoa mexe no controle, a escolha dela vale. Antes o
+        # preset vencia sempre e fonte, espaco entre linhas e largura da
+        # coluna nao respondiam com um livro aberto.
+        if self.motor is not None and not self._escolhida(chave):
             preset = self.preset
             if chave == "fonte_leitura" and preset.get("fonte"):
                 return preset["fonte"]
             if chave in ("altura_linha", "largura_coluna") and chave in preset:
                 return preset[chave]
         return self.cfg.obter(chave, padrao)
+
+    def _escolhida(self, chave):
+        """A pessoa ja escolheu esta opcao a mao (vale mais que o preset)?"""
+        return self.cfg.obter_bool(f"{chave}_escolhida", False)
+
+    def recuo_paragrafo(self):
+        if self._escolhida("recuo_paragrafo"):
+            return self.cfg.obter_bool("recuo_paragrafo", False)
+        return bool(self.preset.get("recuo_paragrafo", False))
 
     def pref_int(self, chave, padrao=0):
         try:
@@ -1006,6 +1104,7 @@ class TelaLeitor(ctk.CTkFrame):
             self.prefs_livro[coluna] = valor
         else:
             self.cfg.definir(chave, valor)
+            self.cfg.definir_bool(f"{chave}_escolhida", True)
 
     def alternar_pref_propria(self, ativar):
         if not self.id_livro:
@@ -1014,7 +1113,7 @@ class TelaLeitor(ctk.CTkFrame):
             # Comeca copiando o que esta valendo, para nada mudar de aparencia.
             for chave, coluna in self._MAPA_PREF.items():
                 self.banco.definir_preferencia(self.id_livro, coluna,
-                                               self.cfg.obter(chave))
+                                               self.pref(chave))
         else:
             self.banco.limpar_preferencias(self.id_livro)
         self.prefs_livro = self.banco.obter_preferencias(self.id_livro)
@@ -1104,7 +1203,7 @@ class TelaLeitor(ctk.CTkFrame):
         tamanho = max(9, self.pref_int("tamanho_fonte", TAMANHO_FONTE_PADRAO))
         altura_linha = self.pref_float("altura_linha", ALTURA_LINHA_PADRAO)
         preset = self.preset
-        recuo = preset.get("recuo_paragrafo", False)
+        recuo = self.recuo_paragrafo()
         mostrar_imagens = self.cfg.obter_bool("mostrar_imagens", True)
         realca_codigo = preset.get("realce_codigo", False)
         numerar_codigo = realca_codigo and self.cfg.obter_bool("numerar_codigo", False)
@@ -1227,6 +1326,14 @@ class TelaLeitor(ctk.CTkFrame):
                   # Cabecalho do bloco, como num editor: nome da linguagem a
                   # esquerda; os botoes de copiar e dobrar sao ancorados nele.
                   cabecalho = f"  {realce.nome_exibicao(lingua).upper()}\n"
+                  # A caixa do codigo colava na linha de cima: o respiro do
+                  # cabecalho e pintado com o fundo da caixa (fica DENTRO
+                  # dela). O espaco de fora vai na linha anterior -- o Tk le
+                  # o espacamento no primeiro caractere da linha.
+                  if partes and partes[-1].endswith("\n") and len(partes[-1]) > 1:
+                      linha_acima = partes[-1][:-1].rsplit("\n", 1)[-1]
+                      comeco = deslocamento - len(linha_acima) - 1
+                      marcacoes.append((comeco, comeco + 1, "antes_de_caixa"))
                   partes.append(cabecalho)
                   marcacoes.append((deslocamento, deslocamento + len(cabecalho),
                                     "cod_cabecalho"))
@@ -1390,6 +1497,9 @@ class TelaLeitor(ctk.CTkFrame):
         `preparar` vem falso: os quadros ja estao em maos, e pedi-los de novo
         faria a deteccao chamar a exibicao que a chamou.
         """
+        # Pagina como imagem nao tem "fim" para entrar: o pedido e descartado
+        # aqui, senao valeria no proximo livro de texto.
+        self._entrar_pelo_fim = False
         if bloco is None:
             bloco = self.motor.pagina_inteira(self.pagina_atual)
         self.blocos_render = [bloco] if bloco else []
@@ -1606,6 +1716,7 @@ class TelaLeitor(ctk.CTkFrame):
                                rmargin=ESP["sm"], background=T.superficie_alt,
                                foreground=T.texto)
         self.txt.tag_configure("cod_fim", spacing3=max(8, int(em * 0.6)))
+        self.txt.tag_configure("antes_de_caixa", spacing3=max(8, int(em * 0.7)))
         self.txt.tag_configure("cod_cabecalho",
                                font=(FONTE_UI, max(7, int(tamanho * 0.58)), "bold"),
                                background=T.superficie_alt,
@@ -1671,7 +1782,11 @@ class TelaLeitor(ctk.CTkFrame):
         # de "paragrafo" e "lista" (o Tk resolve conflito pela prioridade).
         self.txt.tag_raise("par_cont")
         self.txt.tag_raise("lista_cont")
-        self.txt.tag_configure("grifo", background=T.grifo, foreground=T.grifo_texto)
+        self.txt.tag_raise("antes_de_caixa")
+        for cor, _nome in CORES_GRIFO:
+            fundo_grifo, texto_grifo = cores_do_grifo(cor)
+            self.txt.tag_configure(_tag_grifo(cor), background=fundo_grifo,
+                                   foreground=texto_grifo)
         self.txt.tag_configure("achado", background=T.busca, foreground=T.busca_texto)
         # O resultado em que o F3 parou: mais forte que os demais, e com
         # contorno (nao depende so da cor para quem nao distingue tons).
@@ -1684,7 +1799,8 @@ class TelaLeitor(ctk.CTkFrame):
         self.txt.tag_raise("cod_numero_linha")
         self.txt.tag_raise("mono_inline")
         self.txt.tag_raise("nota_ref")
-        self.txt.tag_raise("grifo")
+        for tag in _TAGS_GRIFO:
+            self.txt.tag_raise(tag)
         self.txt.tag_raise("achado")
         self.txt.tag_raise("achado_atual")
         self.txt.tag_raise("sel")
@@ -2178,6 +2294,7 @@ class TelaLeitor(ctk.CTkFrame):
             # Primeira/ultima pagina: a virada nao acontece, e a "entrada pelo
             # fim" pedida pelo _andar_quadro nao pode sobrar para o proximo salto.
             self._entrada_quadro = None
+            self._entrar_pelo_fim = False
             return
         self._pausar_cronometro()
         self.pagina_atual = numero
@@ -2367,6 +2484,17 @@ class TelaLeitor(ctk.CTkFrame):
         if ate is not None:
             fim = max(fim, ate)
         fim = min(self.total_paginas - 1, fim)
+        if getattr(self.motor, "escaneado_com_texto", False):
+            # Livro escaneado: cada vizinha ainda nao reconhecida custaria um
+            # OCR AGORA, com a janela parada (ate 4 paginas por salto). So
+            # entram as que ja estao prontas; as demais chegam quando o
+            # reconhecimento de fundo passar por elas.
+            obrigatorio_fim = maior if ate is None else min(fim, max(maior, ate))
+            while inicio < menor and not all(self._ocr_pronto(n) for n in range(inicio, menor)):
+                inicio += 1
+            while fim > obrigatorio_fim and not all(
+                    self._ocr_pronto(n) for n in range(obrigatorio_fim + 1, fim + 1)):
+                fim -= 1
         return list(range(inicio, fim + 1))
 
     @staticmethod
@@ -3308,7 +3436,8 @@ class TelaLeitor(ctk.CTkFrame):
             if self._inicio_visivel():
                 # Volta lendo o fim da pagina anterior na rolagem continua;
                 # nos demais a regra e sempre comecar do topo.
-                self._entrar_pelo_fim = self.modo_virada == MODO_LIVRE
+                self._entrar_pelo_fim = (self.modo_virada == MODO_LIVRE
+                                         and self.pagina_atual > 0)
                 self.pagina_anterior()
             else:
                 self.txt.yview_scroll(-salto, "pixels")
@@ -3456,8 +3585,13 @@ class TelaLeitor(ctk.CTkFrame):
         except Exception:
             pass
 
-    def _restaurar_rolagem(self, id_livro, offset):
+    def _restaurar_rolagem(self, id_livro, offset, pagina=None):
         if id_livro != self.id_livro:
+            return
+        # Um salto nesses 60 ms (cartao de revisao que abre o livro em outra
+        # pagina): a rolagem salva era da pagina antiga e jogava a tela para
+        # o meio da nova, tirando o trecho procurado de vista.
+        if pagina is not None and pagina != self.pagina_atual:
             return
         try:
             self._posicionar(self._local_para_render(self.pagina_atual, int(offset)))
@@ -3547,6 +3681,7 @@ class TelaLeitor(ctk.CTkFrame):
             "<Alt-Left>": lambda e: self.voltar_no_historico(),
             "<Alt-Right>": lambda e: self.avancar_no_historico(),
         }
+        self._ligacoes = C.com_caps_lock(self._ligacoes)
         for sequencia, funcao in self._ligacoes.items():
             raiz.bind(sequencia, funcao)
 
@@ -3764,7 +3899,19 @@ class TelaLeitor(ctk.CTkFrame):
         # exatamente nela (no meio do capitulo nada ficava marcado).
         self._itens_sumario = []
         self._sumario_destacado = None
-        for item in toc:
+        # Em lotes: um sumario de 800 entradas (cada uma, um botao) travava a
+        # janela por segundos ao abrir o painel. O primeiro lote aparece na
+        # hora; os outros entram entre um evento e outro.
+        self._lote_sumario = getattr(self, "_lote_sumario", 0) + 1
+        self._sumario_em_lotes(list(toc), 0, self._lote_sumario)
+
+    _TAMANHO_LOTE_SUMARIO = 60
+
+    def _sumario_em_lotes(self, toc, inicio, lote):
+        if lote != self._lote_sumario or self.painel_aberto != "Sumario":
+            return                          # o painel mudou no meio do caminho
+        fim = inicio + self._TAMANHO_LOTE_SUMARIO
+        for item in toc[inicio:fim]:
             nivel, titulo, pagina = item[0], item[1], max(0, item[2] - 1)
             recuo = "   " * max(0, nivel - 1)
             texto = titulo if len(titulo) <= 40 else titulo[:38] + "…"
@@ -3776,6 +3923,9 @@ class TelaLeitor(ctk.CTkFrame):
                 self._itens_sumario.append((pagina, botao))
             except Exception:
                 pass
+        if fim < len(toc):
+            self.after(1, lambda: self._sumario_em_lotes(toc, fim, lote))
+            return
         self._destacar_capitulo_atual()
         # Livro com 200 capitulos lido no meio: abrir o Sumario no topo
         # obrigava a rolar ate achar onde se esta.
@@ -3807,11 +3957,14 @@ class TelaLeitor(ctk.CTkFrame):
         anterior = getattr(self, "_sumario_destacado", None)
         if atual is anterior:
             return
-        for botao, cor in ((anterior, T.texto), (atual, T.destaque)):
+        # Cor E fundo: so a cor do texto se perdia numa lista longa; a faixa
+        # de fundo mostra de relance onde a leitura esta.
+        for botao, cor, fundo in ((anterior, T.texto, "transparent"),
+                                  (atual, T.destaque, T.superficie_alt)):
             if botao is None:
                 continue
             try:
-                botao.configure(text_color=cor)
+                botao.configure(text_color=cor, fg_color=fundo)
             except Exception:
                 pass
         self._sumario_destacado = atual
@@ -3894,6 +4047,10 @@ class TelaLeitor(ctk.CTkFrame):
     # =====================================================================
     def alternar_busca(self, _=None):
         if self.barra_busca.winfo_ismapped():
+            # Busca ainda rodando: sem cancelar, segundos depois de fechada o
+            # painel abria sozinho e a leitura pulava para o 1o resultado.
+            self._cancelar_thread_busca()
+            self.lbl_busca_status.configure(text="")
             self.barra_busca.grid_remove()
             self._limpar_destaques_busca()
             self.resultados_busca = []
@@ -4095,20 +4252,51 @@ class TelaLeitor(ctk.CTkFrame):
             valor = valor[0]
         return int(valor or 0)
 
-    def grifar_selecao(self, _=None):
+    def grifar_selecao(self, _=None, cor=None):
         selecao = self._intervalo_selecionado()
         if not selecao:
             C.Toast.mostrar(self, "Selecione um trecho primeiro.", "info")
             return
         inicio, fim, _texto = selecao
+        cor = normalizar_cor_grifo(cor)
+        recoloridos = 0
         # A selecao pode atravessar paginas: um grifo por pagina.
-        for numero, ini_local, fim_local, trecho in self._fatiar_por_pagina(inicio, fim):
-            self.banco.adicionar_grifo(self.id_livro, numero, ini_local, fim_local, trecho)
-        self.area.configure(state="normal")
-        self.txt.tag_add("grifo", f"1.0+{inicio}c", f"1.0+{fim}c")
-        self.area.configure(state="disabled")
+        for numero, a, b, _trecho in self._fatiar_por_pagina(inicio, fim):
+            # Grifo que ja existe na selecao so TROCA de cor (o cartao de
+            # revisao dele continua); grifo novo entra apenas nos vaos. Antes,
+            # grifar duas vezes o mesmo trecho gravava dois grifos empilhados.
+            cursor = a
+            for grifo in self.banco.listar_grifos(self.id_livro, numero):
+                if not (grifo["inicio_char"] < b and grifo["fim_char"] > a):
+                    continue
+                if normalizar_cor_grifo(grifo.get("cor")) != cor:
+                    self.banco.definir_cor_grifo(grifo["id_grifo"], cor)
+                    recoloridos += 1
+                if grifo["inicio_char"] > cursor:
+                    self._gravar_grifo(numero, cursor, grifo["inicio_char"], cor)
+                cursor = max(cursor, grifo["fim_char"])
+            if cursor < b:
+                self._gravar_grifo(numero, cursor, b, cor)
+        self._redesenhar_grifos()
         self._esconder_barra_selecao()
-        C.Toast.mostrar(self, "Trecho grifado.", "ok", 1400)
+        C.Toast.mostrar(self, "Cor do grifo trocada." if recoloridos else "Trecho grifado.",
+                        "ok", 1400)
+
+    def _gravar_grifo(self, numero, inicio_local, fim_local, cor=COR_GRIFO_PADRAO):
+        """Grava o grifo [inicio_local, fim_local) da pagina, com o texto que
+        ele cobre (offsets do LIVRO; o trecho vem do texto como esta na tela)."""
+        trecho = self._trecho_local(numero, inicio_local, fim_local)
+        if trecho:
+            return self.banco.adicionar_grifo(self.id_livro, numero, inicio_local,
+                                              fim_local, trecho, cor)
+        return None
+
+    def _trecho_local(self, numero, inicio_local, fim_local):
+        """Texto do livro entre dois offsets locais da pagina, como esta na tela."""
+        original = getattr(self, "_texto_render", "") or ""
+        trecho = original[self._local_para_render(numero, inicio_local):
+                          self._local_para_render(numero, fim_local)]
+        return trecho.replace(MARCA_IMAGEM, "").strip()
 
     def remover_grifo(self, _=None):
         selecao = self._intervalo_selecionado()
@@ -4116,47 +4304,57 @@ class TelaLeitor(ctk.CTkFrame):
             C.Toast.mostrar(self, "Selecione o trecho grifado.", "info")
             return
         inicio, fim, _texto = selecao
-        original = getattr(self, "_texto_render", "") or ""
-        fotos = {}
-        removidos = 0
+        feitos = []     # (pagina, grifo original, foi mantido?, ids criados)
         for numero, a, b, _t in self._fatiar_por_pagina(inicio, fim):
-            antes = self.banco.listar_grifos(self.id_livro, numero)
-            tocados = [g for g in antes if g["inicio_char"] < b and g["fim_char"] > a]
-            if not tocados:
-                continue
-            fotos[numero] = antes
-            removidos += self.banco.remover_grifos_no_intervalo(
-                self.id_livro, numero, a, b) or 0
-            # RECORTA em vez de apagar: tirar uma palavra de dentro de um
-            # paragrafo grifado apagava o paragrafo inteiro. O que esta fora
-            # da selecao continua grifado.
-            for grifo in tocados:
+            for grifo in self.banco.listar_grifos(self.id_livro, numero):
+                if not (grifo["inicio_char"] < b and grifo["fim_char"] > a):
+                    continue
+                # RECORTA em vez de apagar: tirar uma palavra de dentro de um
+                # paragrafo grifado apagava o paragrafo inteiro. O que esta
+                # fora da selecao continua grifado -- e no MESMO grifo
+                # (encolhido), para o cartao de revisao dele nao se perder.
+                cor = normalizar_cor_grifo(grifo.get("cor"))
+                sobras = []
                 for p, q in ((grifo["inicio_char"], a), (b, grifo["fim_char"])):
-                    if q - p < 2:
-                        continue
-                    trecho = original[self._local_para_render(numero, p):
-                                      self._local_para_render(numero, q)]
-                    trecho = trecho.replace(MARCA_IMAGEM, "").strip()
+                    trecho = self._trecho_local(numero, p, q) if q - p >= 2 else ""
                     if trecho:
-                        self.banco.adicionar_grifo(self.id_livro, numero, p, q, trecho)
+                        sobras.append((p, q, trecho))
+                criados = []
+                if sobras:
+                    self.banco.atualizar_grifo(grifo["id_grifo"], *sobras[0])
+                    for p, q, trecho in sobras[1:]:
+                        criados.append(self.banco.adicionar_grifo(
+                            self.id_livro, numero, p, q, trecho, cor))
+                else:
+                    self.banco.remover_grifo_por_id(grifo["id_grifo"])
+                feitos.append((numero, dict(grifo), bool(sobras), criados))
         self._redesenhar_grifos()
         self._esconder_barra_selecao()
-        if not removidos:
+        if not feitos:
             C.Toast.mostrar(self, "Nenhum grifo nessa seleção.", "info", 1400)
             return
 
         def desfazer():
-            for numero, grifos in fotos.items():
-                self.banco.remover_grifos_no_intervalo(self.id_livro, numero, 0, 10 ** 9)
-                for g in grifos:
-                    self.banco.adicionar_grifo(self.id_livro, numero, g["inicio_char"],
-                                               g["fim_char"], g.get("trecho") or "")
+            # So o que ESTA remocao mexeu volta: grifos feitos depois dela na
+            # mesma pagina ficam como estao (antes o Ctrl+Z apagava todos os
+            # grifos da pagina e recriava a foto antiga).
+            for numero, grifo, mantido, criados in feitos:
+                for id_criado in criados:
+                    self.banco.remover_grifo_por_id(id_criado)
+                if mantido:
+                    self.banco.atualizar_grifo(grifo["id_grifo"], grifo["inicio_char"],
+                                               grifo["fim_char"], grifo.get("trecho") or "")
+                else:
+                    self.banco.adicionar_grifo(self.id_livro, numero, grifo["inicio_char"],
+                                               grifo["fim_char"], grifo.get("trecho") or "",
+                                               normalizar_cor_grifo(grifo.get("cor")))
             self._redesenhar_grifos()
         self._oferecer_desfazer_acao("Grifo removido", desfazer)
 
     def _redesenhar_grifos(self):
         self.area.configure(state="normal")
-        self.txt.tag_remove("grifo", "1.0", "end")
+        for tag in _TAGS_GRIFO:
+            self.txt.tag_remove(tag, "1.0", "end")
         self._aplicar_grifos()
         self.area.configure(state="disabled")
 
@@ -4201,7 +4399,8 @@ class TelaLeitor(ctk.CTkFrame):
                 fim = min(fim_reg, self._local_para_render(numero, max(0, grifo["fim_char"])))
                 if fim > inicio:
                     try:
-                        self.txt.tag_add("grifo", f"1.0+{inicio}c", f"1.0+{fim}c")
+                        self.txt.tag_add(_tag_grifo(grifo.get("cor")),
+                                         f"1.0+{inicio}c", f"1.0+{fim}c")
                     except Exception:
                         pass
 
@@ -4242,6 +4441,24 @@ class TelaLeitor(ctk.CTkFrame):
         if self.painel_aberto == "Notas":
             self._preencher_painel("Notas")
         C.Toast.mostrar(self, "Anotação salva.", "ok", 1400)
+
+    def marcacoes_mudaram_fora(self, id_livro, pagina):
+        """O leitor do celular gravou um marcador ou grifo neste livro.
+
+        Sem isto o banco ja estava certo, mas o livro aberto aqui so mostrava
+        a mudanca depois de virar a pagina e voltar.
+        """
+        if not self.documento or id_livro != self.id_livro:
+            return
+        try:
+            self._atualizar_estado_botoes()
+            if self.painel_aberto in ("Marcadores", "Notas"):
+                self._preencher_painel(self.painel_aberto)
+            na_tela = {numero for numero, _i, _f in (self._regioes or ())}
+            if pagina == self.pagina_atual or pagina in na_tela:
+                self.renderizar(manter_rolagem=True)
+        except Exception as erro:
+            print(f"[Leitor] Falha ao refletir marcacao do celular: {erro}")
 
     def alternar_favorito(self, _=None):
         if not self.id_livro:
@@ -5466,7 +5683,7 @@ class TelaLeitor(ctk.CTkFrame):
         if not termo:
             C.Toast.mostrar(self, "Selecione uma palavra ou frase.", "info")
             return
-        janela = ctk.CTkToplevel(self)
+        janela = C.Janela(self)
         janela.title("Dicionário")
         # Perto do ponteiro, mas inteira dentro da janela do Lumina: junto da
         # borda inferior (ou com escala de 150%) ela abria cortada fora da tela.
@@ -5669,9 +5886,9 @@ class TelaLeitor(ctk.CTkFrame):
             self._compacto = compacto
             # Em janela estreita o titulo some para dar lugar as acoes.
             if compacto:
-                self.lbl_titulo.grid_remove()
+                self.caixa_titulo.grid_remove()
             else:
-                self.lbl_titulo.grid()
+                self.caixa_titulo.grid()
             if self.documento:
                 self._atualizar_rodape()
 
@@ -5711,6 +5928,69 @@ class TelaLeitor(ctk.CTkFrame):
             self.renderizar(manter_rolagem=True)
 
     # ------------------------------------------------------------- rodape
+    # ------------------------------------------------------ capitulo atual
+    def _lista_de_capitulos(self):
+        """[(pagina, nivel, titulo)] em ordem de pagina; [] se nao ha sumario.
+
+        Guardada por livro. Enquanto o sumario ainda esta sendo montado pelos
+        titulos, a lista vazia nao e guardada: a proxima virada tenta de novo.
+        """
+        if self._capitulos is not None:
+            return self._capitulos
+        if not self.documento:
+            return []
+        try:
+            toc = sumario.disponivel(self.documento)
+        except Exception:
+            toc = []
+        lista = sorted(
+            ((max(0, item[2] - 1), int(item[0] or 1), str(item[1]).strip())
+             for item in toc if len(item) >= 3 and str(item[1]).strip()),
+            key=lambda c: c[0])
+        if lista:
+            self._capitulos = lista
+        return lista
+
+    def _capitulo_atual(self):
+        """(titulo, paginas ate o fim do capitulo) ou (None, None)."""
+        lista = self._lista_de_capitulos()
+        indice = None
+        for i, (pagina, _nivel, _titulo) in enumerate(lista):
+            if pagina > self.pagina_atual:
+                break
+            indice = i
+        if indice is None:
+            return None, None
+        _pagina, nivel, titulo = lista[indice]
+        # O capitulo acaba onde comeca o proximo item do mesmo nivel (ou de
+        # um nivel acima): as subsecoes de dentro nao contam como fim.
+        fim = None
+        for pagina, outro_nivel, _t in lista[indice + 1:]:
+            if outro_nivel <= nivel and pagina > self.pagina_atual:
+                fim = pagina
+                break
+        faltam = None if fim is None else max(0, fim - self.pagina_atual - 1)
+        return titulo, faltam
+
+    def _atualizar_capitulo(self):
+        """Devolve o trecho "capitulo: ~N min" do rodape ("" se nao ha)."""
+        titulo, faltam = self._capitulo_atual()
+        if titulo and titulo.casefold() != (self.lbl_titulo.cget("text") or "").casefold():
+            curto = titulo if len(titulo) <= 44 else titulo[:42] + "…"
+            self.lbl_capitulo.configure(text=f"·  {curto}")
+        else:
+            self.lbl_capitulo.configure(text="")
+        if faltam is None or self.media_palavras < 30:
+            return ""
+        if faltam == 0:
+            return "fim do capítulo"
+        minutos = int(faltam * self.media_palavras / PALAVRAS_POR_MINUTO)
+        if minutos < 1:
+            return "capítulo: menos de 1 min"
+        if minutos >= 60:
+            return f"capítulo: ~{minutos // 60}h {minutos % 60}min"
+        return f"capítulo: ~{minutos} min"
+
     def _atualizar_rodape(self):
         atual = self.pagina_atual + 1
         total = max(1, self.total_paginas)
@@ -5740,6 +6020,11 @@ class TelaLeitor(ctk.CTkFrame):
             else:
                 tempo = "menos de 1 min"
         porcento = f"{int(atual / total * 100)}%"
+        # Quanto falta para o capitulo acabar: e a pergunta de quem decide
+        # se le "so mais um pouco" (o total do livro nao responde isso).
+        capitulo = self._atualizar_capitulo()
+        if capitulo and restantes > 0 and not self._compacto:
+            tempo = tempo.replace(" restantes", " no livro")
         # Status visivel do que roda por tras (indice, OCR): engasgo sem
         # explicacao faz a pessoa achar que o programa travou.
         fundo = self._texto_status_fundo()
@@ -5747,9 +6032,24 @@ class TelaLeitor(ctk.CTkFrame):
             # Em janela estreita o texto longo colidia com o numero da pagina.
             texto = f"{porcento}  ·  {fundo}" if fundo else porcento
         else:
-            texto = f"{porcento}  ·  {tempo}" + (f"  ·  {fundo}" if fundo else "")
+            texto = "  ·  ".join(p for p in (porcento, capitulo, tempo, fundo) if p)
         self.lbl_tempo.configure(text=texto)
         self.lbl_flutuante.configure(text=f"{atual} / {total}")
+        self._conferir_meta_diaria()
+
+    def _conferir_meta_diaria(self):
+        """Avisa UMA vez por dia quando a meta de leitura e atingida. Roda a
+        cada troca de pagina (uma consulta curta); o tempo desta sessao ainda
+        nao gravado entra na conta."""
+        try:
+            from services import revisao
+            em_aberto = self._segundos_pendentes + self._tempo_em_aberto()
+            meta = revisao.conferir_meta(em_aberto)
+            if meta:
+                C.Toast.mostrar(self, f"Meta de hoje cumprida: {meta} min de leitura ✓",
+                                "ok", 3600)
+        except Exception as erro:
+            print(f"[Leitor] Meta diaria: {erro}")
 
     def _texto_status_fundo(self):
         partes = []
@@ -5825,13 +6125,30 @@ class PopoverTipografia(ctk.CTkFrame):
             disponivel = master.winfo_height() / escala - 120
         except Exception:
             disponivel = 520
-        self.corpo = C.rolavel(self, "superficie", height=max(240, min(560, disponivel)))
+        # width: o CTkScrollableFrame nasce com 200 px e CORTAVA tudo o que
+        # passava disso (seletores de 250, frases de ajuda pela metade).
+        self.corpo = C.rolavel(self, "superficie", width=276,
+                               height=max(240, min(600, disponivel)))
         self.corpo.pack(fill="both", expand=True, padx=(0, ESP["xs"]),
                         pady=(0, ESP["sm"]))
 
+        # Ordem de uso: o que se mexe toda hora (tema, letra) vem primeiro;
+        # o que se decide uma vez por livro fica no fim.
+        self._secao_tema(cfg)
+        self._secao_letra()
+        self._secao_virada(cfg)
+        self._secao_opcoes()
         if self.leitor is not None and self.leitor.id_livro:
+            self._divisor("ESTE LIVRO")
             self._secao_do_livro()
 
+    def _divisor(self, texto):
+        linha = C.quadro(self.corpo, "borda", height=1)
+        linha.pack(fill="x", padx=ESP["md"], pady=(ESP["lg"], 0))
+        C.rotulo(self.corpo, texto, 9, "bold", "destaque").pack(
+            fill="x", padx=ESP["md"], pady=(ESP["sm"], 0))
+
+    def _secao_virada(self, cfg):
         self._secao("Virar página")
         C.seletor(self.corpo, list(MODOS_VIRADA.keys()), self._definir_modo, largura=250,
                   valor=normalizar_modo_virada(cfg.obter("modo_virada", MODO_VIRADA_PADRAO))).pack(
@@ -5858,17 +6175,22 @@ class PopoverTipografia(ctk.CTkFrame):
                                                    VELOCIDADE_ROLAGEM_PADRAO))
         self._atualizar_linha_velocidade()
 
+    def _secao_tema(self, cfg):
         self._secao("Tema")
         grade = C.quadro(self.corpo, "transparent")
         grade.pack(fill="x", padx=ESP["md"])
         atual = cfg.obter("tema")
-        for indice, nome in enumerate(TEMAS):
+        # Cada botao e uma amostra do proprio tema (papel e cor do texto):
+        # escolhe-se pelo que se ve, sem precisar testar um por um.
+        for indice, (nome, tema) in enumerate(TEMAS.items()):
+            escolhido = nome == atual
             botao = ctk.CTkButton(
-                grade, text=nome, height=28, corner_radius=RAIO["sm"],
-                font=ctk.CTkFont(FONTE_UI, 10),
-                fg_color=T.destaque if nome == atual else T.superficie_alt,
-                hover_color=T.borda,
-                text_color=T.texto_destaque if nome == atual else T.texto,
+                grade, text=nome, height=34, corner_radius=RAIO["sm"],
+                font=ctk.CTkFont(FONTE_UI, 11, "bold" if escolhido else "normal"),
+                fg_color=tema["papel"], hover_color=tema["papel"],
+                text_color=tema["papel_texto"],
+                border_width=2 if escolhido else 1,
+                border_color=T.destaque if escolhido else T.borda,
                 command=lambda n=nome: self._definir_tema(n))
             botao.grid(row=indice // 2, column=indice % 2, sticky="ew", padx=2, pady=2)
         grade.grid_columnconfigure((0, 1), weight=1)
@@ -5881,7 +6203,8 @@ class PopoverTipografia(ctk.CTkFrame):
         C.rotulo(self.corpo,
                  f"Usando {cfg.obter('cor_papel')}" if personalizado
                  else "Escolha a cor exata, ou copie a paleta do seu editor.",
-                 9, "normal", "texto_suave").pack(fill="x", padx=ESP["md"], pady=(2, 0))
+                 9, "normal", "texto_suave", wraplength=250,
+                 justify="left").pack(fill="x", padx=ESP["md"], pady=(2, 0))
 
         C.botao(self.corpo, "Copiar cores da janela ao lado",
                 self._copiar_cores_da_janela, largura=250, altura=30,
@@ -5893,6 +6216,7 @@ class PopoverTipografia(ctk.CTkFrame):
                  9, "normal", "texto_suave", wraplength=250,
                  justify="left").pack(fill="x", padx=ESP["md"], pady=(2, 0))
 
+    def _secao_letra(self):
         self._secao("Fonte")
         C.seletor(self.corpo, list(FONTES_LEITURA.keys()), self._definir_fonte, largura=250,
                   valor=self._valor("fonte_leitura")).pack(fill="x", padx=ESP["md"])
@@ -5909,20 +6233,24 @@ class PopoverTipografia(ctk.CTkFrame):
         self._slider(LARGURA_COLUNA_MIN, LARGURA_COLUNA_MAX,
                      self._valor_int("largura_coluna", 68), self._definir_largura)
 
+    def _secao_opcoes(self):
         opcoes = C.quadro(self.corpo, "transparent")
         opcoes.pack(fill="x", padx=ESP["md"], pady=(ESP["md"], ESP["md"]))
-        self._switch(opcoes, "Recuo de parágrafo", "recuo_paragrafo", False)
+        self._switch(opcoes, "Recuo de parágrafo", "recuo_paragrafo", False,
+                     inicial=(self.leitor.recuo_paragrafo()
+                              if self.leitor is not None and self.leitor.id_livro else None))
         self._switch(opcoes, "Mostrar imagens", "mostrar_imagens", True)
-        self._switch(opcoes, "Texto justificado (alinhado nas duas margens)",
-                     "justificar", True)
-        self._switch(opcoes, "Folhear: duas folhas lado a lado em janela larga",
+        self._switch(opcoes, "Texto justificado", "justificar", True)
+        self._switch(opcoes, "Folhear: duas folhas em janela larga",
                      "duas_folhas", True)
         # Estes dois nao mudam o texto na tela: gravar basta, sem redesenhar.
         self._switch(opcoes, "Folhear: animar a virada da folha", "animar_folha", True,
                      redesenha=False)
-        self._switch(opcoes, "Reconhecer texto (OCR) em páginas digitalizadas "
-                             "(vale ao reabrir o livro)", "ocr_ativo", True,
-                     redesenha=False)
+        self._switch(opcoes, "Reconhecer texto em página digitalizada",
+                     "ocr_ativo", True, redesenha=False)
+        C.rotulo(opcoes, "O reconhecimento (OCR) vale ao reabrir o livro.", 9,
+                 "normal", "texto_suave", wraplength=250,
+                 justify="left").pack(fill="x", pady=(0, 2))
 
     # ----------------------------------------------------- este livro
     def _secao_do_livro(self):
@@ -6041,11 +6369,15 @@ class PopoverTipografia(ctk.CTkFrame):
             pass
         return controle
 
-    def _switch(self, pai, texto, chave, padrao, redesenha=True):
-        variavel = ctk.StringVar(value="1" if self.cfg.obter_bool(chave, padrao) else "0")
+    def _switch(self, pai, texto, chave, padrao, redesenha=True, inicial=None):
+        """`inicial`: o valor que esta VALENDO quando ele nao vem so da
+        preferencia (ex.: recuo decidido pelo modo do livro)."""
+        ligado = self.cfg.obter_bool(chave, padrao) if inicial is None else bool(inicial)
+        variavel = ctk.StringVar(value="1" if ligado else "0")
 
         def alternar():
             self.cfg.definir(chave, variavel.get())
+            self.cfg.definir_bool(f"{chave}_escolhida", True)
             if redesenha:
                 self.ao_mudar()
 

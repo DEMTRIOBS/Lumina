@@ -39,7 +39,8 @@ import customtkinter as ctk
 import ui.componentes as C
 from configuracoes import (ALTURA_MINIMA, APP_NOME, APP_VERSAO, LARGURA_MINIMA,
                            TEMA_PERSONALIZADO, T, montar_tema)
-from core.branding import carregar_arte, carregar_logo, garantir_icone
+from core.branding import (COR_BORDA_ARTE, COR_FUNDO_ARTE, COR_TEXTO_ARTE, carregar_arte,
+                           carregar_logo, garantir_icone)
 from database.biblioteca import BancoBiblioteca
 from database.config import BancoConfig
 from database.pastas import BancoPastas
@@ -93,7 +94,20 @@ class App(ctk.CTk, _MixinDnD):
         # o Tk de fora da thread dele (ver ui/componentes.py, na_ui).
         C.iniciar_fila_ui(self)
 
-        inicializar_banco()
+        # Backup agendado em Configuracoes > Sobre: a troca do banco so pode
+        # acontecer aqui, antes da primeira conexao.
+        restauracao = None
+        try:
+            from services import backup
+            restauracao = backup.aplicar_restauracao_pendente()
+        except Exception as erro:
+            restauracao = ("erro", str(erro))
+        self._restauracao = restauracao
+
+        try:
+            inicializar_banco()
+        except Exception as erro:
+            self._banco_inacessivel(erro)
         self.banco_config = BancoConfig()
 
         self._definir_tema_ativo()
@@ -156,6 +170,8 @@ class App(ctk.CTk, _MixinDnD):
         splash.fechar()
         if self.banco_config.obter_bool("primeira_execucao", True):
             self.after(700, self._boas_vindas)
+        if self._restauracao is not None:
+            self.after(900, self._avisar_restauracao)
         # A lista de vozes vem de um PowerShell (ate segundos). Aquecida aqui,
         # em segundo plano, abrir Configuracoes nao congela a janela.
         try:
@@ -166,7 +182,27 @@ class App(ctk.CTk, _MixinDnD):
         # "Abrir com > Lumina" ou arrastar um PDF sobre o .exe.
         pdfs = [a for a in sys.argv[1:] if eh_livro(a)]
         if pdfs:
-            self.after(200, lambda: self.abrir_arquivo(pdfs[0]))
+            self.after(200, lambda: self.abrir_arquivos(pdfs))
+        # Daqui em diante, uma segunda copia do programa entrega os arquivos
+        # a esta janela e sai (ver core/instancia.py).
+        try:
+            from core import instancia
+            instancia.escutar(lambda arquivos: C.na_ui(
+                lambda: self._chamado_por_outra_copia(arquivos), self))
+        except Exception as erro:
+            print(f"[App] Instancia unica indisponivel: {erro}")
+        # Leitor de celular deixado ligado da ultima vez: sobe junto, para o
+        # atalho da tela inicial do telefone funcionar sem abrir janela
+        # nenhuma aqui. So importa o modulo se for o caso (custa na abertura).
+        if self.banco_config.obter_bool("celular_ligado", False):
+            self.after(1200, self._religar_celular)
+
+    def _religar_celular(self):
+        try:
+            from ui.celular import ligar_se_estava_ligado
+            ligar_se_estava_ligado()
+        except Exception as erro:
+            print(f"[App] Leitor de celular nao religou: {erro}")
         # Atualizacao: alguns segundos depois de abrir, para a consulta de
         # rede nao competir com o carregamento do livro.
         self.after(5000, self._verificar_atualizacao)
@@ -184,29 +220,69 @@ class App(ctk.CTk, _MixinDnD):
         except Exception as erro:
             print(f"[App] Verificacao de atualizacao falhou: {erro}")
 
+    def _chamado_por_outra_copia(self, arquivos):
+        """Outra copia foi aberta: esta vem para a frente e abre o que veio."""
+        try:
+            if self.state() == "iconic":
+                self.deiconify()
+            self.lift()
+            self.focus_force()
+            # O Windows nao deixa uma janela roubar o foco: piscar "no topo"
+            # e o jeito aceito de traze-la para a frente das outras.
+            if not self._sempre_no_topo:
+                self.attributes("-topmost", True)
+                self.after(120, lambda: self.attributes("-topmost", False))
+        except Exception:
+            pass
+        livros = [a for a in arquivos if eh_livro(a)]
+        if livros:
+            self.abrir_arquivos(livros)
+
+    def abrir_arquivos(self, caminhos):
+        """Varios de uma vez ("Abrir com" numa selecao): todos entram na
+        estante e o primeiro abre. Antes so o primeiro era considerado."""
+        caminhos = list(caminhos)
+        if not caminhos:
+            return
+        for extra in caminhos[1:]:
+            self._registrar_arquivo(extra, avisar=False)
+        self.abrir_arquivo(caminhos[0])
+
     def abrir_arquivo(self, caminho):
         """Adiciona o PDF a estante (se ainda nao estiver) e abre na leitura."""
+        id_livro = self._registrar_arquivo(caminho)
+        if id_livro:
+            self.mostrar_tela("leitor", id_livro)
+
+    def _registrar_arquivo(self, caminho, avisar=True):
+        """Garante o livro na estante. Devolve o id (ou None se nao deu)."""
         import os
         caminho = os.path.abspath(caminho)
         if not os.path.exists(caminho):
-            C.Toast.mostrar(self, "Arquivo não encontrado.", "erro")
-            return
+            if avisar:
+                C.Toast.mostrar(self, "Arquivo não encontrado.", "erro")
+            return None
         try:
             id_livro = self.pdf_service.gerar_id_unico(caminho)
             # PDF protegido: pede a senha (e a lembra, cifrada) em vez de recusar.
             if not self.telas["estante"].desbloquear(caminho):
-                return
+                return None
             if self.banco.existe(id_livro):
-                self.banco.definir_caminho(id_livro, caminho)
+                # So reaponta se o arquivo conhecido sumiu: abrir uma copia
+                # pelo "Abrir com" nao tira a estante do original.
+                atual = (self.banco.obter_livro(id_livro) or {}).get("caminho_pdf") or ""
+                if not os.path.exists(atual):
+                    self.banco.definir_caminho(id_livro, caminho)
             else:
                 meta = self.pdf_service.extrair_metadados(caminho)
                 capa = self.pdf_service.extrair_capa(caminho, id_livro)
                 self.banco.adicionar_livro(id_livro, caminho, capa, meta["titulo"],
                                            meta["autor"], meta["total_paginas"])
         except Exception as erro:
-            C.Toast.mostrar(self, f"Não foi possível abrir: {C.mensagem_erro(erro)}", "erro")
-            return
-        self.mostrar_tela("leitor", id_livro)
+            if avisar:
+                C.Toast.mostrar(self, f"Não foi possível abrir: {C.mensagem_erro(erro)}", "erro")
+            return None
+        return id_livro
 
     def _completar_metadados(self, splash):
         """Preenche titulo, autor e capa de livros vindos da versao antiga.
@@ -532,7 +608,7 @@ class App(ctk.CTk, _MixinDnD):
             "<Control-bracketright>": lambda e: self.ajustar_opacidade(0.05),
             "<Control-q>": lambda e: self._ao_fechar(),
         }
-        for sequencia, funcao in atalhos.items():
+        for sequencia, funcao in C.com_caps_lock(atalhos).items():
             self.bind(sequencia, funcao)
 
     @staticmethod
@@ -578,6 +654,63 @@ class App(ctk.CTk, _MixinDnD):
             "  F11              modo foco, só o texto\n\n"
             "F1 mostra a lista completa de atalhos. O tema fica em Configurações.")
 
+    def _banco_inacessivel(self, erro):
+        """Banco corrompido ou preso por outro programa: sem isto a janela
+        simplesmente nao aparecia, sem mensagem nenhuma."""
+        from tkinter import messagebox
+
+        from configuracoes import ARQUIVO_BANCO
+        _fechar_splash_do_executavel()
+        messagebox.showerror(
+            APP_NOME,
+            "Não foi possível abrir a biblioteca.\n\n"
+            f"{C.mensagem_erro(erro)}\n\n"
+            f"Arquivo: {ARQUIVO_BANCO}\n\n"
+            "Se outro Lumina estiver aberto, feche-o e tente de novo. Se o problema "
+            "continuar, renomeie esse arquivo para o Lumina começar uma biblioteca "
+            "nova (seus livros não são apagados) e restaure um backup em "
+            "Configurações → Sobre.")
+        self.destroy()
+        sys.exit(1)
+
+    def _fechar_janelas_filhas(self):
+        """Dispara o fechamento de cada janela auxiliar aberta.
+
+        Destruir a janela principal nao chama o WM_DELETE_WINDOW das filhas:
+        a anotacao em edicao (Ctrl+N) e a chave de API recem-colada, que so
+        sao gravadas ao fechar o modal, sumiam sem aviso.
+        """
+        def percorrer(widget):
+            for filho in list(widget.winfo_children()):
+                percorrer(filho)
+                if isinstance(filho, tk.Toplevel):
+                    try:
+                        comando = filho.protocol("WM_DELETE_WINDOW")
+                        if comando:
+                            filho.tk.call(comando)
+                    except Exception as erro:
+                        print(f"[App] Janela auxiliar nao fechou direito: {erro}")
+        percorrer(self)
+
+    def _avisar_restauracao(self):
+        from core.texto import plural
+        from ui.modais import Modais
+        situacao, detalhe = self._restauracao
+        self._restauracao = None
+        if situacao == "ok":
+            Modais.aviso(
+                self.telas["estante"], "Backup restaurado",
+                f"A biblioteca do backup está no lugar: {plural(detalhe.get('livros', 0), 'livro')}"
+                f", {plural(detalhe.get('grifos', 0), 'grifo')} e "
+                f"{plural(detalhe.get('notas', 0), 'anotação', 'anotações')}.\n\n"
+                "Livro cujo arquivo não está neste computador aparece na estante com a "
+                "opção de localizar o arquivo — progresso e grifos continuam com ele.\n\n"
+                "A biblioteca anterior ficou guardada na pasta de dados "
+                "(meu_leitor.antes-da-restauracao.db).")
+        else:
+            Modais.aviso(self.telas["estante"], "A restauração não foi aplicada",
+                         f"{detalhe}\n\nSua biblioteca continua como estava.")
+
     def _ao_fechar(self, _=None):
         # Cada etapa isolada: uma falha ao salvar a geometria nao pode impedir
         # de gravar o progresso, nem deixar o servidor de IA (600 MB) vivo.
@@ -586,6 +719,10 @@ class App(ctk.CTk, _MixinDnD):
                 self.banco_config.definir("geometria", self.geometry())
         except Exception as erro:
             print(f"[App] Erro ao salvar janela: {erro}")
+        try:
+            self._fechar_janelas_filhas()
+        except Exception as erro:
+            print(f"[App] Erro ao fechar janelas auxiliares: {erro}")
         try:
             # Reconhecimento de livro escaneado em fundo: para junto. As
             # paginas prontas ficam no disco e ele retoma na proxima abertura.
@@ -605,6 +742,18 @@ class App(ctk.CTk, _MixinDnD):
         except Exception as erro:
             print(f"[App] Erro ao encerrar IA local: {erro}")
         try:
+            from core import instancia
+            instancia.encerrar()
+        except Exception:
+            pass
+        try:
+            # So para o servidor se o modulo chegou a ser carregado.
+            celular = sys.modules.get("ui.celular")
+            if celular is not None:
+                celular.parar_servidor()
+        except Exception as erro:
+            print(f"[App] Erro ao parar o leitor de celular: {erro}")
+        try:
             fechar_conexao()
         finally:
             self.destroy()
@@ -614,7 +763,7 @@ class App(ctk.CTk, _MixinDnD):
 # SPLASH
 # =========================================================================
 class Splash:
-    """Tela de abertura com o logo vetorial, exibida enquanto o banco carrega."""
+    """Tela de abertura com a arte da marca, exibida enquanto o banco carrega."""
 
     def __init__(self, mestre):
         self.janela = None
@@ -625,9 +774,9 @@ class Splash:
             self.janela.attributes("-topmost", True)
 
             arte = carregar_arte(452)
-            # Com a arte nova, o splash e a propria arte (fundo azul-marinho
-            # da marca) com o status embaixo; sem ela, simbolo + nome.
-            fundo = "#0B1120" if arte is not None else T.fundo
+            # Com a arte, o splash e a propria arte (fundo claro da marca,
+            # em qualquer tema) com o status embaixo; sem ela, simbolo + nome.
+            fundo = COR_FUNDO_ARTE if arte is not None else T.fundo
             largura = 454 if arte is not None else 340
             altura = (arte.height + 46) if arte is not None else 300
             x = (self.janela.winfo_screenwidth() - largura) // 2
@@ -635,7 +784,8 @@ class Splash:
             self.janela.geometry(f"{largura}x{altura}+{x}+{y}")
             self.janela.configure(background=fundo)
 
-            moldura = tk.Frame(self.janela, background="#273149")
+            moldura = tk.Frame(self.janela,
+                               background=COR_BORDA_ARTE if arte is not None else T.borda)
             moldura.pack(fill="both", expand=True)
             interior = tk.Frame(moldura, background=fundo)
             interior.pack(fill="both", expand=True, padx=1, pady=1)
@@ -656,7 +806,8 @@ class Splash:
                          foreground=T.texto_suave, font=("Segoe UI", 9)).pack(pady=(2, 18))
 
             self.status = tk.Label(interior, text="Iniciando…", background=fundo,
-                                   foreground="#8F9BB8", font=("Segoe UI", 9))
+                                   foreground=COR_TEXTO_ARTE if arte is not None
+                                   else T.texto_suave, font=("Segoe UI", 9))
             self.status.pack(pady=(4 if arte is not None else 0, 10))
             self.janela.update()
         except Exception:
@@ -682,6 +833,15 @@ class Splash:
 
 
 def main():
+    # Ja existe um Lumina aberto nesta biblioteca? Ele recebe os arquivos (ou
+    # so vem para a frente) e esta copia termina aqui, antes de criar janela.
+    try:
+        from core import instancia
+        if instancia.entregar([a for a in sys.argv[1:] if eh_livro(a)]):
+            _fechar_splash_do_executavel()
+            return
+    except Exception as erro:
+        print(f"[App] Instancia unica indisponivel: {erro}")
     ctk.set_appearance_mode("Dark")
     ctk.set_default_color_theme("dark-blue")
     App().mainloop()

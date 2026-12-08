@@ -6,8 +6,7 @@ dobraria o tamanho do .exe sem nenhum ganho para o usuario final.
 """
 import re
 
-import requests
-
+from core.rede import requests
 from ia.provider import AIProvider
 
 # Contexto enviado por requisicao. Uma pagina de livro cabe folgada nisso e o

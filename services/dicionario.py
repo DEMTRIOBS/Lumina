@@ -34,7 +34,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
-import requests
+from core.rede import requests
 
 TEMPO_LIMITE = 5
 CABECALHOS = {"User-Agent": "Lumina-leitor"}
