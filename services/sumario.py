@@ -65,6 +65,24 @@ def _chave(caminho: str) -> str:
     return hashlib.md5(base.encode("utf-8", "replace")).hexdigest()
 
 
+def _nome(documento) -> str:
+    """Arquivo que identifica o sumario guardado do documento.
+
+    O EPUB aberto direto (a copia paginada ainda nao existia) e a copia
+    paginada sao o mesmo livro: os dois usam o sumario guardado da copia.
+    Sem isso, o sumario montado pelos titulos (na copia) nao aparecia no
+    painel do livro aberto pelo EPUB.
+    """
+    nome = getattr(documento, "name", "") or ""
+    if nome.lower().endswith(".epub"):
+        try:
+            from services.pdf_service import epub_pronto
+            nome = epub_pronto(nome) or nome
+        except Exception:
+            pass
+    return nome
+
+
 def _arquivo_cache(caminho: str) -> str:
     from core.paths import user_path
     return os.path.join(user_path("sumarios"), _chave(caminho) + ".json")
@@ -320,7 +338,7 @@ def sumario_impresso(doc):
 _DESISTE_ESCANEADO = 60
 
 
-def sumario_por_titulos(motor, cancelar=None, pausa=0.002):
+def sumario_por_titulos(motor, cancelar=None, pausa=0.004):
     """Titulos que o motor reconhece no livro inteiro (fallback caro).
 
     `pausa` cede o processador a interface entre uma pagina e outra: isto
@@ -395,7 +413,7 @@ def obter(documento):
     toc = embutido(documento)
     if toc:
         return toc
-    caminho = getattr(documento, "name", "") or ""
+    caminho = _nome(documento)
     guardado = _ler_cache(caminho)
     if guardado is not None:
         return _ou_o_marcador(guardado.get("itens") or [], documento)
@@ -423,7 +441,7 @@ def disponivel(documento):
     toc = embutido(documento)
     if toc:
         return toc
-    guardado = _ler_cache(getattr(documento, "name", "") or "")
+    guardado = _ler_cache(_nome(documento))
     return _ou_o_marcador((guardado or {}).get("itens") or [], documento)
 
 
@@ -431,7 +449,7 @@ def origem(documento):
     """'embutido', 'impresso', 'titulos', 'pendente' ou ''."""
     if embutido(documento):
         return "embutido"
-    guardado = _ler_cache(getattr(documento, "name", "") or "")
+    guardado = _ler_cache(_nome(documento))
     return (guardado or {}).get("origem", "")
 
 
@@ -442,7 +460,7 @@ def precisa_titulos(documento) -> bool:
 
 def montar_por_titulos(motor, cancelar=None):
     """Roda o fallback e guarda. Devolve os itens (ou None se cancelado)."""
-    caminho = getattr(motor.doc, "name", "") or ""
+    caminho = _nome(motor.doc)
     itens = sumario_por_titulos(motor, cancelar)
     if itens is None:
         return None

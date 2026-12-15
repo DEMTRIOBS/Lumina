@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.9.1 — 2026-12-15
+
+### Leitura sem travar
+- **Livro grande não congela mais a tela na primeira abertura:** a montagem
+  do índice de busca, da lista de capítulos e das figuras roda em segundo
+  plano cedendo a vez para a tela, e o rodapé é redesenhado no máximo uma vez
+  por segundo enquanto o índice avança. Medido num livro de 2.152 páginas: a
+  pior travada caiu de 10 s para 0,6 s.
+- **EPUB aberto logo depois de importar:** enquanto o livro ainda está sendo
+  preparado, a varredura de capítulos e o índice de busca esperam. Antes
+  cada um abria o EPUB inteiro de novo, congelando a tela por alguns segundos
+  a cada vez.
+- **O livro aberto passa na frente** dos outros que esperam preparo, e o
+  preparo roda com prioridade baixa: a leitura vem primeiro.
+- O aviso "Livro preparado" chegava só quando o livro não tinha vindo da
+  importação; agora chega sempre.
+
+### Páginas de imagem
+- **Capa, sinopse desenhada e artes ficam como imagem** em livros de texto
+  digital. O reconhecimento de texto (OCR) lia letreiros decorativos como
+  palavras erradas ("mt!lstério$", logotipos como títulos) e, feito na hora
+  de mostrar a página, deixava a leitura lenta.
+
+### Índice de busca
+- Os resultados da busca citam o capítulo certo mesmo quando a lista de
+  capítulos fica pronta depois do índice (antes tudo caía em "Começar").
+- O rodapé mostra o capítulo atual assim que a lista de capítulos fica
+  pronta, sem precisar fechar e reabrir o livro.
+
 ## 2.9 — 2026-12-15
 
 ### Leitura (motor de texto)

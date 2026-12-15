@@ -32,6 +32,12 @@ if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] == "--ocr-livro
     reconhecer_livro(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 0)
     sys.exit(0)
 
+# Revezamento do Python entre as tarefas: 1 ms em vez de 5 ms. A janela fala
+# com o Tk a cada desenho e, com uma tarefa de fundo ocupada (indice, sumario,
+# figuras), cada volta esperava ate 5 ms -- um redesenho virava segundos de
+# tela parada num livro grande. Medido: 8 s -> 1,6 s no pior momento.
+sys.setswitchinterval(0.001)
+
 import tkinter as tk  # noqa: E402
 
 import customtkinter as ctk

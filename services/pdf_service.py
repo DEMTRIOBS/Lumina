@@ -73,9 +73,54 @@ _VERSAO_PAGINACAO = "a5v2"
 _PRODUTOR_EPUB = "Lumina EPUB paginado"
 _em_preparo = set()
 _trava_preparo = threading.Lock()
+# Quem pediu para saber quando cada preparo acabar: {caminho: [ao_terminar]}.
+# O leitor pede o aviso de um livro que a importacao ja tinha posto na fila;
+# antes o pedido era descartado e o leitor nunca sabia que o livro ficou pronto.
+_avisar = {}
 # Um paginador por vez: importar 10 EPUBs disparava 10 processos de ~150 MB
-# ao mesmo tempo e travava maquinas modestas. Os demais esperam na fila.
-_vaga_paginacao = threading.Semaphore(1)
+# ao mesmo tempo e travava maquinas modestas. Os demais esperam na FILA, na
+# ordem -- salvo o livro que a pessoa abriu, que passa para a frente.
+_fila_paginacao = []
+_paginando = []
+_na_frente = set()
+_vez_de_paginar = threading.Condition()
+
+
+def _entrar_na_fila(caminho):
+    with _vez_de_paginar:
+        if caminho not in _fila_paginacao and caminho not in _paginando:
+            if caminho in _na_frente:
+                _fila_paginacao.insert(0, caminho)
+            else:
+                _fila_paginacao.append(caminho)
+        _vez_de_paginar.notify_all()
+
+
+def _passar_na_frente(caminho):
+    """O livro aberto agora e paginado antes dos que so foram importados."""
+    with _vez_de_paginar:
+        _na_frente.add(caminho)
+        if caminho in _fila_paginacao:
+            _fila_paginacao.remove(caminho)
+            _fila_paginacao.insert(0, caminho)
+        _vez_de_paginar.notify_all()
+
+
+def _esperar_a_vez(caminho):
+    with _vez_de_paginar:
+        while _paginando or not _fila_paginacao or _fila_paginacao[0] != caminho:
+            _vez_de_paginar.wait(timeout=5)
+        _fila_paginacao.pop(0)
+        _paginando.append(caminho)
+
+
+def _sair_da_fila(caminho):
+    with _vez_de_paginar:
+        for lista in (_fila_paginacao, _paginando):
+            while caminho in lista:
+                lista.remove(caminho)
+        _na_frente.discard(caminho)
+        _vez_de_paginar.notify_all()
 
 
 def _pasta_epub():
@@ -367,11 +412,14 @@ def _anotar_falha_de_paginacao(caminho):
         pass
 
 
-def preparar_epub(caminho, ao_terminar=None):
+def preparar_epub(caminho, ao_terminar=None, na_frente=False):
     """Garante o EPUB paginado em segundo plano. Nao bloqueia.
 
     `ao_terminar(ok)` e chamado numa thread de trabalho (quem chama leva para
-    a interface). Se ja estiver pronto, chama na hora com True.
+    a interface). Se ja estiver pronto, chama na hora com True. Se o livro ja
+    esta na fila (importado agora ha pouco), o aviso fica guardado e chega
+    quando ele ficar pronto. `na_frente`: o livro que a pessoa abriu passa na
+    frente dos outros que esperam.
     """
     if not str(caminho).lower().endswith(".epub"):
         return
@@ -383,7 +431,11 @@ def preparar_epub(caminho, ao_terminar=None):
         if ao_terminar:
             ao_terminar(False)
         return
+    if na_frente:
+        _passar_na_frente(caminho)
     with _trava_preparo:
+        if ao_terminar:
+            _avisar.setdefault(caminho, []).append(ao_terminar)
         if caminho in _em_preparo:
             return
         _em_preparo.add(caminho)
@@ -392,6 +444,7 @@ def preparar_epub(caminho, ao_terminar=None):
         import subprocess
         import sys
         ok = False
+        avisos = []
         try:
             destino = caminho_cache_epub(caminho)
             if getattr(sys, "frozen", False):
@@ -403,23 +456,32 @@ def preparar_epub(caminho, ao_terminar=None):
             # subprocess.run espera SEM segurar o Python: a janela segue viva.
             # Sem a splash do executavel: o processo auxiliar nao tem janela.
             ambiente = dict(os.environ, PYINSTALLER_SUPPRESS_SPLASH_SCREEN="1")
-            with _vaga_paginacao:
-                # Outro preparo pode ter gerado o mesmo destino enquanto
-                # esperavamos a vaga.
-                if not epub_pronto(caminho):
-                    processo = subprocess.run(
-                        comando, timeout=600, env=ambiente,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                    if processo.returncode != 0 and not os.path.exists(destino):
-                        _anotar_falha_de_paginacao(caminho)
+            _entrar_na_fila(caminho)
+            _esperar_a_vez(caminho)
+            # Outro preparo pode ter gerado o mesmo destino enquanto
+            # esperavamos a vez.
+            if not epub_pronto(caminho):
+                # Prioridade baixa: com o computador livre ele vai na
+                # velocidade toda; com a pessoa lendo, a janela vem antes.
+                processo = subprocess.run(
+                    comando, timeout=600, env=ambiente,
+                    creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                                   | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)))
+                if processo.returncode != 0 and not os.path.exists(destino):
+                    _anotar_falha_de_paginacao(caminho)
             ok = os.path.exists(destino)
         except Exception as erro:
             print(f"[PDFService] Paginacao do EPUB falhou: {erro}")
         finally:
+            _sair_da_fila(caminho)
             with _trava_preparo:
                 _em_preparo.discard(caminho)
-        if ao_terminar:
-            ao_terminar(ok)
+                avisos = _avisar.pop(caminho, [])
+        for aviso in avisos:
+            try:
+                aviso(ok)
+            except Exception as erro:
+                print(f"[PDFService] Aviso de EPUB pronto falhou: {erro}")
 
     threading.Thread(target=trabalhador, daemon=True, name="paginar-epub").start()
 

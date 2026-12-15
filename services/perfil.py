@@ -15,6 +15,7 @@ Nada no leitor precisa mudar: se o detector devolver paineis, eles aparecem;
 se nao devolver, nada muda para os outros livros.
 """
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -61,6 +62,7 @@ def montar_contexto(documento, motor, cancelar=None) -> Optional[Contexto]:
             contexto.paginas[numero] = texto_da_pagina(documento, numero)
         except Exception:
             continue
+        time.sleep(0.002)       # cede a vez a tela (roda em segundo plano)
     return contexto
 
 
@@ -370,6 +372,7 @@ def montar_perfil(documento, motor, cancelar=None, ao_progredir=None) -> PerfilL
     for indice, detector in enumerate(ativos, 1):
         if contexto.abortou():
             break
+        time.sleep(0.005)       # cede a vez a tela entre um detector e outro
         try:
             resultado = detector.analisar(contexto) or {}
         except Exception as erro:

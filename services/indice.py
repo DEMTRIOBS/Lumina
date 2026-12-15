@@ -451,6 +451,25 @@ class IndiceLivro:
             if titulo and pagina:
                 self.capitulos[int(pagina) - 1] = str(titulo)[:80]
 
+    def trocar_capitulos(self, sumario):
+        """Refaz o capitulo de cada trecho com um sumario novo. True se mudou.
+
+        Livro sem sumario embutido: a lista de capitulos e montada pelos
+        titulos, em paralelo com este indice -- e quase sempre fica pronta
+        DEPOIS dele. Os trechos ficavam todos no capitulo "Comecar".
+        """
+        antigos = dict(self.capitulos)
+        self.capitulos = {}
+        self.definir_capitulos(sumario)
+        if self.capitulos == antigos:
+            return False
+        for bloco in self.blocos:
+            bloco.capitulo = self._capitulo_da_pagina(bloco.pagina)
+        for conceito in self.entidades.values():
+            conceito.capitulos = sorted({self._capitulo_da_pagina(p)
+                                         for p in conceito.paginas} - {""})[:8]
+        return True
+
     def _capitulo_da_pagina(self, numero):
         if not self.capitulos:
             return ""
@@ -968,7 +987,7 @@ def _log(valor):
 
 # ============================================================ CONSTRUCAO EM 2o PLANO
 def construir(documento, id_livro, ao_progredir=None, cancelar=None,
-              a_partir_de=0):
+              a_partir_de=0, pausa=0.004):
     """Indexa o livro inteiro. Devolve o indice pronto.
 
     Comeca pela pagina onde a pessoa esta lendo e so depois volta ao inicio:
@@ -996,12 +1015,23 @@ def construir(documento, id_livro, ao_progredir=None, cancelar=None,
             indice.indexar_pagina(numero, texto_da_pagina(documento, numero))
         except Exception:
             continue
+        # Pausa curta a cada pagina: o Python roda uma tarefa por vez, e sem
+        # ela a tela esperava a montagem inteira (8 s parada num livro de
+        # 2000 paginas).
+        if pausa:
+            time.sleep(pausa)
         if ao_progredir and (feitas % 40 == 0 or feitas == len(ordem)):
             try:
                 ao_progredir(feitas / max(1, len(ordem)))
             except Exception:
                 pass
 
+    # A lista de capitulos pode ter ficado pronta durante a indexacao.
+    try:
+        from services import sumario
+        indice.trocar_capitulos(sumario.obter(documento))
+    except Exception:
+        pass
     indice.consolidar()
     indice.concluido = True
     print(f"[Indice] {id_livro}: {len(indice.blocos)} blocos de {total} paginas "

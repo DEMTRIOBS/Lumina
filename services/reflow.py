@@ -61,10 +61,6 @@ _LIMIAR_RECORRENCIA = 0.30
 _IMAGEM_MIN_PX = 55
 # Abaixo disto a pagina e considerada digitalizada (imagem pura).
 _MIN_CHARS_PAGINA = 25
-# Num livro de texto nativo, a pagina sem texto so e tratada como
-# digitalizacao se o OCR achar nela pelo menos isto (uma pagina de prosa
-# passa de 1000; a capa mais carregada do acervo de teste deu 173).
-_MIN_CHARS_OCR_EM_NATIVO = 500
 
 # ------------------------------------------------------------------- FIGURAS
 # Medida em PONTOS da pagina, e nao em pixels da imagem: um logotipo de 2000 px
@@ -3750,7 +3746,14 @@ class MotorReflow:
             # capitulo, foto ou ilustracao -- o programa de OCR ja leu o que
             # havia para ler. Passar de novo pelo OCR so gastava tempo e
             # cuspia letras soltas do desenho.
-            if self.camada_ocr:
+            # Livro de texto nativo (EPUB, PDF digital): a pagina sem texto e
+            # capa, sinopse desenhada, mapa ou arte de abertura. O OCR lia o
+            # letreiro decorativo ("mt!lsterio$", "QQ5curidao", logotipos
+            # como titulos) e trocava a arte por texto errado -- e, feito na
+            # hora de mostrar a pagina, travava a leitura. A imagem original e
+            # a fiel. (Antes so a pagina com pouco texto reconhecido ficava
+            # como imagem; a sinopse de letra decorativa passava do limite.)
+            if self.camada_ocr or self.texto_nativo:
                 imagem = self._renderizar_pagina(pagina)
                 if imagem:
                     resultado.blocos.append(imagem)
@@ -3865,15 +3868,6 @@ class MotorReflow:
                         # Pouco texto ou letras soltas: foto, ilustracao ou
                         # quadrinho -- a imagem original e mais fiel.
                         if len(texto) < _MIN_CHARS_PAGINA or not ocr.parece_texto(texto):
-                            reconhecidos = []
-                        # Livro de texto nativo: a pagina sem texto e a capa,
-                        # a folha de rosto desenhada ou a arte de abertura de
-                        # parte. O OCR lia o letreiro ("COMPETENTE O
-                        # suncltNTt", "PARTE VI HOMO MUNDO, VELHO") e trocava a
-                        # capa por tres titulos de lixo. So uma pagina CHEIA
-                        # de texto reconhecido (uma carta escaneada no meio
-                        # do livro) continua virando texto.
-                        elif self.texto_nativo and len(texto) < _MIN_CHARS_OCR_EM_NATIVO:
                             reconhecidos = []
                 except Exception:
                     reconhecidos = []

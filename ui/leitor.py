@@ -195,6 +195,7 @@ class TelaLeitor(ctk.CTkFrame):
         self._abas_atuais = None
         self.narrador = voz.Narrador()
         self._cancelar_varredura = None
+        self._esperando_epub = None
         self._trava_varredura = threading.Lock()
         self._resultado_varredura = None
         # Livro cujo sumario acabou de ser montado pelos titulos (2o plano).
@@ -313,8 +314,17 @@ class TelaLeitor(ctk.CTkFrame):
         self._fila_ui.put(funcao)
 
     def _drenar_fila_ui(self):
+        # Limite de tempo por volta: uma rajada de retornos (o indice avisa o
+        # progresso a cada 40 paginas) era executada de uma vez so, e a tela
+        # ficava 10 s parada num livro de 2000 paginas. O que sobra fica para
+        # a proxima volta, logo em seguida.
+        limite = time.perf_counter() + 0.04
+        sobrou = False
         try:
             while True:
+                if time.perf_counter() > limite:
+                    sobrou = True
+                    break
                 funcao = self._fila_ui.get_nowait()
                 try:
                     funcao()
@@ -327,7 +337,7 @@ class TelaLeitor(ctk.CTkFrame):
         except queue.Empty:
             pass
         try:
-            self.after(50, self._drenar_fila_ui)
+            self.after(1 if sobrou else 50, self._drenar_fila_ui)
         except Exception:
             pass        # janela destruida: fim do ciclo
 
@@ -860,17 +870,32 @@ class TelaLeitor(ctk.CTkFrame):
                                       "em segundo plano (OCR).", "info", 3200)
             except Exception as erro:
                 print(f"[Leitor] OCR em fundo: {erro}")
-        # EPUB ainda sem paginacao guardada (importado antes desta versao):
-        # prepara agora, em outro processo. A partir da proxima abertura ele
-        # abre na hora e as tarefas de fundo deixam de travar a leitura.
-        if (livro["caminho_pdf"].lower().endswith(".epub")
-                and not pdf_cache_pronto(livro["caminho_pdf"])):
+        # EPUB ainda sem paginacao guardada (acabou de ser importado, ou veio
+        # de versao antiga): prepara agora, em outro processo, NA FRENTE dos
+        # outros livros da fila. Enquanto isso a varredura e o indice esperam:
+        # cada um abriria o EPUB cru, e o MuPDF pagina o livro inteiro segurando
+        # o Python -- segundos de tela congelada por abertura. Prontos, eles
+        # abrem a copia paginada (instantanea).
+        preparando_epub = (livro["caminho_pdf"].lower().endswith(".epub")
+                           and not pdf_cache_pronto(livro["caminho_pdf"]))
+        if preparando_epub:
+            # Fechar e reabrir o livro antes de ele ficar pronto deixa dois
+            # avisos na fila: so o da abertura atual inicia as tarefas.
+            espera = object()
+            self._esperando_epub = espera
+
             def pronto(ok):
-                if ok:
-                    self._na_ui(lambda: C.Toast.mostrar(
-                        self, "Livro preparado: da próxima vez ele abre na hora.",
-                        "ok", 2600))
-            preparar_epub(livro["caminho_pdf"], ao_terminar=pronto)
+                def na_ui():
+                    if self.id_livro != id_livro or self._esperando_epub is not espera:
+                        return
+                    self._esperando_epub = None
+                    if ok:
+                        C.Toast.mostrar(self, "Livro preparado: da próxima vez ele abre "
+                                              "na hora.", "ok", 2600)
+                    self._iniciar_varredura()
+                    self._iniciar_indice()
+                self._na_ui(na_ui)
+            preparar_epub(livro["caminho_pdf"], ao_terminar=pronto, na_frente=True)
         # Volta ao paragrafo exato em que a leitura parou, nao so a pagina.
         rolagem = int(livro.get("rolagem") or 0)
         if rolagem > 0:
@@ -885,14 +910,17 @@ class TelaLeitor(ctk.CTkFrame):
         def deste_livro(tarefa):
             return lambda: tarefa() if self.id_livro == id_livro else None
         self._tarefas_agendadas = [
-            self.after(400, deste_livro(self._iniciar_varredura)),
             # Descobrir as vozes abre um PowerShell; feito agora, em segundo
             # plano, o primeiro Ctrl+L nao paga essa espera.
             self.after(600, voz.preaquecer_vozes),
-            # O indice do livro sobe junto, em 2o plano: e o que permite
-            # perguntar sobre o livro inteiro, nao so sobre a pagina aberta.
-            self.after(800, deste_livro(self._iniciar_indice)),
         ]
+        if not preparando_epub:
+            self._tarefas_agendadas += [
+                self.after(400, deste_livro(self._iniciar_varredura)),
+                # O indice do livro sobe junto, em 2o plano: e o que permite
+                # perguntar sobre o livro inteiro, nao so sobre a pagina aberta.
+                self.after(800, deste_livro(self._iniciar_indice)),
+            ]
         self._contexto_recusado = None
         self._cores_vindas_de = None
         self._assinatura_vizinha = None
@@ -5012,6 +5040,25 @@ class TelaLeitor(ctk.CTkFrame):
         self._thread_varredura.start()
         self.after(300, self._checar_varredura)
 
+    def _atualizar_capitulos_do_indice(self):
+        """A lista de capitulos ficou pronta depois do indice: os trechos do
+        indice passam a citar o capitulo certo (e nao "Comecar")."""
+        indice = self._indice
+        if indice is None or not getattr(indice, "concluido", False) or not self.documento:
+            return
+        try:
+            itens = sumario.obter(self.documento)
+        except Exception:
+            return
+
+        def trabalhador():
+            try:
+                if indice.trocar_capitulos(itens):
+                    indice.salvar()
+            except Exception as erro:
+                print(f"[Indice] Capitulos nao atualizados: {erro}")
+        threading.Thread(target=trabalhador, daemon=True).start()
+
     def _checar_varredura(self):
         """Sondagem na thread principal pelo resultado do pipeline."""
         # "Viva" ANTES de consumir: se a thread depositar e terminar entre as
@@ -5027,6 +5074,15 @@ class TelaLeitor(ctk.CTkFrame):
         if (sumario_de is not None and sumario_de == self.id_livro
                 and self.painel_aberto == "Sumario"):
             self._preencher_painel("Sumario")
+        if sumario_de is not None and sumario_de == self.id_livro:
+            # O rodape guardou a lista de capitulos da abertura (vazia, ou so
+            # o "Comecar" do arquivo): agora ha a de verdade.
+            self._capitulos = None
+            try:
+                self._atualizar_rodape()
+            except Exception:
+                pass
+            self._atualizar_capitulos_do_indice()
         if (viva and self._cancelar_varredura is not None
                 and not self._cancelar_varredura.is_set()):
             self.after(300, self._checar_varredura)
@@ -5404,9 +5460,20 @@ class TelaLeitor(ctk.CTkFrame):
         self._progresso_indice = fracao
         try:
             self.lbl_indice.configure(text=f"Índice: {int(fracao * 100)}% do livro")
-            self._atualizar_rodape()
         except Exception:
             pass
+        # O rodape inteiro (capitulo, tempo, meta do dia) e redesenhado no
+        # maximo uma vez por segundo: a cada aviso, eram 54 redesenhos
+        # seguidos num livro grande.
+        if getattr(self, "_rodape_do_indice", None) is None:
+            def redesenhar():
+                self._rodape_do_indice = None
+                if id_livro == self.id_livro:
+                    try:
+                        self._atualizar_rodape()
+                    except Exception:
+                        pass
+            self._rodape_do_indice = self.after(1000, redesenhar)
 
     def _indice_pronto(self, id_livro, indice):
         # A pessoa pode ter trocado de livro enquanto o indice era montado.

@@ -19,6 +19,7 @@ Duas decisoes sustentam o modulo inteiro:
      didatico vira uma lista com 300 copias do logotipo da editora.
 """
 import re
+import time
 import unicodedata
 from dataclasses import dataclass
 from typing import List, Optional
@@ -399,6 +400,10 @@ def listar_figuras(documento, ao_progredir=None, cancelar=None) -> List[Figura]:
         except Exception as erro:
             print(f"[Figuras] Pagina {numero} ignorada: {erro}")
         lidas = numero + 1
+        # Roda em segundo plano: a cada 8 paginas cede a vez a tela (sem a
+        # pausa, um livro de 2000 paginas segurava a janela por 1 s ou mais).
+        if numero % 8 == 7:
+            time.sleep(0.002)
         if ao_progredir is not None:
             try:
                 ao_progredir(lidas, total)

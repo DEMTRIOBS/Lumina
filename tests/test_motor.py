@@ -3191,6 +3191,101 @@ class TestLivroConvertidoDePdf(unittest.TestCase):
         self.assertFalse(motor._hifen_pertence("no periodo pós", "guerra"))
 
 
+class TestPaginaImagemEmLivroNativo(unittest.TestCase):
+    """Sinopse desenhada, mapa, capa: no livro de texto a imagem fica."""
+
+    def test_pagina_imagem_cheia_de_letreiro_nao_passa_pelo_ocr(self):
+        from services import ocr
+        chamadas = []
+        originais = (ocr.disponivel, ocr.blocos_da_pagina)
+        ocr.disponivel = lambda: True
+        ocr.blocos_da_pagina = lambda *a, **k: chamadas.append(a) or []
+        self.addCleanup(lambda: (setattr(ocr, "disponivel", originais[0]),
+                                 setattr(ocr, "blocos_da_pagina", originais[1])))
+        doc = fitz.open()
+        pg = doc.new_page(width=595, height=842)
+        pg.insert_image(pg.rect, stream=_png("navy", (600, 850)))
+        for _ in range(6):
+            _caixa(doc.new_page(width=595, height=842), 80, FRASE * 8)
+        motor = MotorReflow(doc)
+        motor.ocr_ativo = True
+        self.assertTrue(motor.texto_nativo)
+        chamadas.clear()
+        resultado = motor.pagina(0)
+        self.assertEqual([b.tipo for b in resultado.blocos], ["imagem"])
+        self.assertEqual(chamadas, [], "o OCR rodou numa pagina-imagem de livro nativo")
+
+
+class TestFilaDosEpubs(unittest.TestCase):
+    """Preparo dos EPUBs: o livro aberto passa na frente e o aviso chega."""
+
+    def setUp(self):
+        from services import pdf_service
+        self.ps = pdf_service
+        self.addCleanup(self._limpar)
+
+    def _limpar(self):
+        for nome in ("a.epub", "b.epub", "c.epub", "x.epub"):
+            self.ps._sair_da_fila(nome)
+            self.ps._em_preparo.discard(nome)
+            self.ps._avisar.pop(nome, None)
+
+    def test_livro_aberto_passa_na_frente(self):
+        for nome in ("a.epub", "b.epub", "c.epub"):
+            self.ps._entrar_na_fila(nome)
+        self.ps._passar_na_frente("c.epub")
+        self.assertEqual(self.ps._fila_paginacao[:3], ["c.epub", "a.epub", "b.epub"])
+
+    def test_aviso_de_livro_que_ja_estava_na_fila_e_guardado(self):
+        # A importacao ja pos o livro na fila; o leitor pede o aviso depois.
+        self.ps._em_preparo.add("x.epub")
+        respostas = []
+        self.ps.preparar_epub("x.epub", respostas.append, na_frente=True)
+        self.assertEqual(self.ps._avisar.get("x.epub"), [respostas.append])
+        self.assertIn("x.epub", self.ps._na_frente)
+
+
+class TestCapitulosDoIndice(unittest.TestCase):
+
+    def test_capitulos_chegam_depois_do_indice(self):
+        from services.indice import IndiceLivro
+        indice = IndiceLivro("teste")
+        indice.total_paginas = 30
+        indice.definir_capitulos([[1, "Comecar", 1]])
+        for numero in (2, 12, 25):
+            indice.indexar_pagina(numero, "Klein olhou para o caderno aberto sobre a mesa "
+                                          "e leu a frase escrita na lingua Hermes. " * 4)
+        indice.consolidar()
+        self.assertEqual({b.capitulo for b in indice.blocos}, {"Comecar"})
+        mudou = indice.trocar_capitulos([[1, "Capitulo 1: Carmesim", 1],
+                                         [1, "Capitulo 2: Situacao", 11],
+                                         [1, "Capitulo 3: Melissa", 21]])
+        self.assertTrue(mudou)
+        por_pagina = {b.pagina: b.capitulo for b in indice.blocos}
+        self.assertEqual(por_pagina[2], "Capitulo 1: Carmesim")
+        self.assertEqual(por_pagina[12], "Capitulo 2: Situacao")
+        self.assertEqual(por_pagina[25], "Capitulo 3: Melissa")
+        # O mesmo sumario de novo nao muda nada (e nao regrava o indice).
+        self.assertFalse(indice.trocar_capitulos([[1, "Capitulo 1: Carmesim", 1],
+                                                  [1, "Capitulo 2: Situacao", 11],
+                                                  [1, "Capitulo 3: Melissa", 21]]))
+
+    def test_epub_e_copia_paginada_usam_o_mesmo_sumario(self):
+        from services import pdf_service, sumario
+        pasta = tempfile.mkdtemp(prefix="lumina_sumario_")
+        epub = os.path.join(pasta, "livro.epub")
+        with open(epub, "wb") as arquivo:
+            arquivo.write(b"PK livro de teste")
+        copia = pdf_service.caminho_cache_epub(epub)
+        with open(copia, "wb") as arquivo:
+            arquivo.write(b"%PDF-1.4")
+        self.addCleanup(lambda: os.path.exists(copia) and os.remove(copia))
+
+        class Doc:
+            name = epub
+        self.assertEqual(sumario._nome(Doc()), copia)
+
+
 class TestSumarioEmbutidoDeUmaEntrada(unittest.TestCase):
     """O marcador "Comecar" do conversor nao e o sumario do livro."""
 
