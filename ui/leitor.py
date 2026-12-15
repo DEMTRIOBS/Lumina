@@ -57,7 +57,7 @@ import services.vscode as vscode
 import services.voz as voz
 from services.pdf_service import abrir as abrir_livro, preparar_epub
 from services.pdf_service import epub_pronto as pdf_cache_pronto
-from services.reflow import Bloco, MotorReflow
+from services.reflow import Bloco, MotorReflow, continua_na_pagina_seguinte
 from ui.modais import Modais
 
 # Caractere-objeto: reserva exatamente 1 posicao de indice para cada imagem,
@@ -2499,16 +2499,10 @@ class TelaLeitor(ctk.CTkFrame):
 
     @staticmethod
     def _continua_paragrafo(anterior, bloco):
-        """O primeiro bloco da pagina continua o ultimo da pagina anterior?"""
-        if anterior.tipo not in ("paragrafo", "citacao") or bloco.tipo != anterior.tipo:
-            return False
-        texto = bloco.texto.lstrip()
-        if not texto:
-            return False
-        if anterior.hifen_final:
-            return texto[:1].islower()
-        final = anterior.texto.rstrip()[-1:]
-        return texto[:1].islower() and final not in ".!?:;\"'”»)"
+        """O primeiro bloco da pagina continua o ultimo da pagina anterior?
+        (A regra mora no motor: o leitor do celular usa a mesma.)"""
+        return continua_na_pagina_seguinte(anterior.tipo, anterior.texto,
+                                           anterior.hifen_final, bloco.tipo, bloco.texto)
 
     def _regiao(self, numero):
         for regiao in self._regioes:

@@ -28,7 +28,10 @@ import time
 import unicodedata
 from collections import Counter
 
-_VERSAO = 1
+# v2: o motor passou a reconhecer a abertura de capitulo do tamanho do texto
+# ("Capitulo 1: Carmesim" centrado); o sumario montado pelos titulos antes
+# disso ficou sem os capitulos e precisa ser refeito.
+_VERSAO = 2
 
 # "1.1 O design centrado no usuario 15", "Referencias ....... 240".
 _RE_ENTRADA = re.compile(
@@ -359,11 +362,32 @@ def sumario_por_titulos(motor, cancelar=None, pausa=0.002):
 
 
 # ------------------------------------------------------------------ fachada
-def embutido(documento):
+def _toc_do_arquivo(documento):
     try:
         return documento.get_toc() or []
     except Exception:
         return []
+
+
+def _so_marcador_do_arquivo(toc, documento) -> bool:
+    """O sumario embutido e uma entrada so ("Comecar", "Inicio") num livro de
+    muitas paginas? E o marcador que o conversor poe no arquivo, nao o
+    sumario do livro: com ele o painel mostrava "Comecar" e nenhum capitulo."""
+    try:
+        paginas = len(documento)
+    except Exception:
+        paginas = 0
+    return len(toc) <= 1 and paginas >= 30
+
+
+def embutido(documento):
+    toc = _toc_do_arquivo(documento)
+    return [] if _so_marcador_do_arquivo(toc, documento) else toc
+
+
+def _ou_o_marcador(itens, documento):
+    """Sem nada melhor (nem impresso, nem titulos), o marcador do arquivo."""
+    return itens or _toc_do_arquivo(documento)
 
 
 def obter(documento):
@@ -374,18 +398,20 @@ def obter(documento):
     caminho = getattr(documento, "name", "") or ""
     guardado = _ler_cache(caminho)
     if guardado is not None:
-        return guardado.get("itens") or []
+        return _ou_o_marcador(guardado.get("itens") or [], documento)
     with _trava:
         guardado = _ler_cache(caminho)
         if guardado is not None:
-            return guardado.get("itens") or []
+            return _ou_o_marcador(guardado.get("itens") or [], documento)
         try:
             itens = sumario_impresso(documento)
         except Exception as erro:
             print(f"[Sumario] Leitura do sumario impresso falhou: {erro}")
             itens = []
         # "pendente": nao ha impresso; os titulos ainda serao montados.
-        return _gravar_cache(caminho, "impresso" if itens else "pendente", itens)["itens"]
+        return _ou_o_marcador(
+            _gravar_cache(caminho, "impresso" if itens else "pendente", itens)["itens"],
+            documento)
 
 
 def disponivel(documento):
@@ -398,7 +424,7 @@ def disponivel(documento):
     if toc:
         return toc
     guardado = _ler_cache(getattr(documento, "name", "") or "")
-    return (guardado or {}).get("itens") or []
+    return _ou_o_marcador((guardado or {}).get("itens") or [], documento)
 
 
 def origem(documento):

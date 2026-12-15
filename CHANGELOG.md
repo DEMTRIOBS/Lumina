@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.9 — 2026-12-15
+
+### Leitura (motor de texto)
+Correções vindas de romances convertidos de PDF para EPUB (e dos PDFs deles),
+em regras gerais que valem para qualquer livro.
+- **Capítulos reconhecidos mesmo com a letra do texto:** "Capítulo 1:
+  Carmesim" sozinho na linha, centralizado ou com dois-pontos, vira título
+  e aparece no índice lateral. Antes o capítulo ficava como parágrafo comum.
+- **Índice lateral com os capítulos:** EPUB que traz só uma entrada
+  embutida ("Começar") passa a mostrar a lista de capítulos montada pelos
+  títulos do livro.
+- **Parágrafo partido na troca de página:** a continuação que começa com
+  nome próprio ("…no Continente do Norte" | "Reino, Condado de Awwa") volta
+  para o mesmo parágrafo, no computador e no celular. Vale para todos os
+  livros (Dom Casmurro e Trilogia das Almas também tinham esses cortes).
+- **Frase que termina em "de", "da", "que", "com"…** continua no parágrafo
+  seguinte mesmo quando ele começa com maiúscula ("da Cidade de" | "Tingen").
+- **Linha justificada espalhada no PDF:** a última linha da página, que o PDF
+  desenha palavra por palavra ("o seu ……… passado."), volta a ser uma linha
+  só, sem partir a frase em dois parágrafos.
+- **Sumário sem pontilhado:** página com "CAPÍTULO 40", "CAPÍTULO 41"… em
+  sequência é reconhecida como sumário: uma entrada por linha, e o título que
+  não coube numa linha volta inteiro.
+- **Hífen de prefixo fica:** "recém-formado", "além-mar", "pós-guerra" não
+  viram mais "recémformado" quando a linha quebra no hífen.
+- O índice de busca e o índice lateral dos livros são refeitos uma vez, em
+  segundo plano, para aproveitar as correções.
+
+### Ferramenta de verificação
+- Separador de cena ("…", "* * *") não conta mais como número solto.
+
 ## 2.8 — 2026-12-08
 
 ### Leitura (motor de texto)

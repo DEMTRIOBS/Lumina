@@ -118,6 +118,13 @@ _RE_ASSINATURA_DE_CODIGO = re.compile(r"[{};]\s*$|\w\(.*\)|\s=\s|\w\[")
 # "capitulo #. comece a programar hoje".
 _RE_ASSINATURA_DE_CAPITULO = re.compile(r"^(?:cap[ií]tulo|chapter) #\. \S")
 # Abertura de capitulo que veio numa linha so: "Capitulo 1 Comece a programar".
+_RE_ABERTURA_CAPITULO = re.compile(
+    r"^(?:cap[ií]tulo|chapter)\s+(?:\d{1,4}|[IVXLCDM]{1,7})\b"
+    r"(?:\s*[:.\-–—]\s*\S.*[^,;]|\s+\S.*[^,;])?$", re.IGNORECASE)
+# "Capitulo 9: O Caderno", "Chapter 3 - The Hedge": rotulo, numero,
+# separador e um nome que nao termina em ponto (frase).
+_RE_CAPITULO_COM_SEPARADOR = re.compile(
+    r"^(?:cap[ií]tulo|chapter)\s+\d{1,4}\s*[:–—]\s*\S.{0,80}[^.,;]$", re.IGNORECASE)
 _RE_CAPITULO_COM_NOME = re.compile(
     r"^((?i:cap[ií]tulo|chapter)\s+\d{1,3})\s+([A-ZÀ-Ý][^.!?;:]{2,80})$")
 # Numero de pagina em algarismos romanos minusculos, sozinho na linha (as
@@ -137,6 +144,12 @@ _RE_FIM_DE_VERBO = re.compile(
 # Palavras comuns que TERMINAM como verbo+pronome ("alar-me" e "alarme").
 _NAO_SAO_ENCLISE = {"alarme", "converse", "disperse", "epiderme", "verme", "germe",
                     "detalhe", "detalhes", "escolhe", "trabalhe", "compartilhe"}
+# Primeiros elementos que, no portugues, so se escrevem com hifen: a linha que
+# acaba neles quebrou no hifen da palavra ("recem-" | "formado").
+_PREFIXOS_SEMPRE_COM_HIFEN = {"recém", "além", "aquém", "vice", "grã", "grão"}
+# ...e os que tambem podem ser so a primeira silaba ("pós-" de "pós-guerra" e
+# de "pós-tumo"; "sem-" de "sem-teto" e de "sem-pre"): decide o vocabulario.
+_PREFIXOS_TALVEZ_COM_HIFEN = {"pós", "pré", "pró", "ex", "sem", "bem", "mal"}
 _RE_ENDERECO = re.compile(r"://|www\.|/")
 _RE_RESTO_DE_ENDERECO = re.compile(
     r"[\w\-.%~]*(?:/|\.(?:html?|php|aspx?|pdf|com|org|net|io|br)\b)", re.IGNORECASE)
@@ -1115,6 +1128,108 @@ def _reatar_linhas_partidas(blocos_texto):
     return saida
 
 
+def _reunir_palavras_espalhadas(blocos_texto):
+    """Linha justificada que o PDF espalhou volta a ser UMA linha.
+
+    Na ultima linha da pagina, o gerador do PDF estica a linha justificada
+    ate a margem e desenha cada palavra solta ("...simboliza o seu" ........
+    "passado."). O MuPDF entrega cada pedaco como uma linha propria, e a
+    frase saia partida em dois paragrafos ("...o seu" | "passado.").
+
+    Prova exigida -- tabela sem grade tambem poe pedacos lado a lado. Sempre:
+      * os pedacos estao na mesma altura e seguem da esquerda para a direita;
+      * juntos vao ate a margem direita do bloco (linha justificada);
+      * nenhum pedaco e monoespacado (codigo alinhado com espacos).
+    E mais uma destas:
+      * o espaco entre os pedacos e o MESMO (92 pt, 92 pt): e o espaco que a
+        justificacao distribuiu. Entre celulas ele depende do tamanho de cada
+        palavra;
+      * o bloco e prosa: duas linhas inteiras de margem a margem, e no maximo
+        um terco das linhas partido (na tabela, quase toda linha e partida);
+      * e a ultima linha do bloco, a unica partida, embaixo de uma linha cheia
+        (o paragrafo que continua na pagina seguinte, ou que veio da anterior).
+    Nada e apagado: os pedacos so passam para a mesma linha.
+    """
+    def horizontal(linha):
+        return abs((linha.get("dir") or (1.0, 0.0))[0]) >= 0.99
+
+    def mono(linha):
+        return any("mono" in (sp.get("font") or "").lower()
+                   or "courier" in (sp.get("font") or "").lower()
+                   for sp in linha.get("spans", []))
+
+    def mesma_altura(a, b):
+        comum = min(a[3], b[3]) - max(a[1], b[1])
+        menor = min(a[3] - a[1], b[3] - b[1])
+        return menor > 0 and comum >= menor * 0.6
+
+    saida = []
+    mudou = False
+    for bloco in blocos_texto:
+        linhas = bloco.get("lines", [])
+        if len(linhas) < 2 or not all(horizontal(l) and l.get("bbox") for l in linhas):
+            saida.append(bloco)
+            continue
+        # Fileiras: pedacos consecutivos na mesma altura, da esquerda para a direita.
+        fileiras = []
+        for linha in linhas:
+            anterior = fileiras[-1][-1] if fileiras else None
+            if (anterior is not None and mesma_altura(anterior["bbox"], linha["bbox"])
+                    and linha["bbox"][0] >= anterior["bbox"][2] - 1):
+                fileiras[-1].append(linha)
+            else:
+                fileiras.append([linha])
+        partidas = [f for f in fileiras if len(f) > 1]
+        if not partidas:
+            saida.append(bloco)
+            continue
+        esquerda = min(l["bbox"][0] for l in linhas)
+        direita = max(l["bbox"][2] for l in linhas)
+        largura = max(1.0, direita - esquerda)
+        cheias = sum(1 for f in fileiras if len(f) == 1
+                     and f[0]["bbox"][2] - f[0]["bbox"][0] >= largura * 0.9)
+        prosa = cheias >= 2 and len(partidas) * 3 <= len(fileiras)
+
+        def esticada(fileira, indice):
+            if (any(mono(l) for l in fileira)
+                    or fileira[-1]["bbox"][2] < direita - largura * 0.03
+                    or any(not any(c.isalpha() for c in _texto_da_linha(l)) for l in fileira)):
+                return False
+            vaos = [b["bbox"][0] - a["bbox"][2] for a, b in zip(fileira, fileira[1:])]
+            if len(vaos) >= 2 and max(vaos) - min(vaos) <= max(1.5, largura * 0.01):
+                return True
+            if prosa:
+                return True
+            return (len(vaos) == 1 and indice == len(fileiras) - 1 and len(partidas) == 1
+                    and cheias >= 1)
+
+        reunir = {i for i, f in enumerate(fileiras) if len(f) > 1 and esticada(f, i)}
+        if not reunir:
+            saida.append(bloco)
+            continue
+        novas = []
+        for indice, fileira in enumerate(fileiras):
+            if indice not in reunir:
+                novas.extend(fileira)
+                continue
+            primeira = dict(fileira[0])
+            spans = list(primeira.get("spans", []))
+            for pedaco in fileira[1:]:
+                extra = list(pedaco.get("spans", []))
+                if (extra and not _texto_da_linha(primeira).endswith(" ")
+                        and not (extra[0].get("text") or "").startswith(" ")):
+                    extra[0] = dict(extra[0], text=" " + (extra[0].get("text") or ""))
+                spans += extra
+                primeira["spans"] = spans
+            caixas = [l["bbox"] for l in fileira]
+            primeira["bbox"] = (min(c[0] for c in caixas), min(c[1] for c in caixas),
+                                max(c[2] for c in caixas), max(c[3] for c in caixas))
+            novas.append(primeira)
+        saida.append(dict(bloco, lines=novas))
+        mudou = True
+    return saida if mudou else blocos_texto
+
+
 def _achatar_capitular(dados):
     """Capitular (a letra grande que abre o capitulo) volta ao corpo do texto.
 
@@ -1845,11 +1960,99 @@ def _parece_linha_de_codigo(texto) -> bool:
 
 
 def _frase_interrompida(texto_a, texto_b) -> bool:
-    """A termina no meio da frase e B a continua (minuscula no comeco)."""
+    """A termina no meio da frase e B a continua.
+
+    B em minuscula continua A. B em Maiuscula so quando A acaba numa palavra
+    que nao fecha frase nenhuma -- artigo, preposicao, conjuncao: "...membro
+    da equipe Falcoes Noturnos da Cidade de" | "Tingen, especializado...".
+    (Nome proprio depois de "de" e o caso comum; frase nova depois de "de",
+    nunca.)
+    """
     a = (texto_a or "").rstrip()
     b = (texto_b or "").lstrip().lstrip("\"'“‘«(")
-    return bool(a) and a[-1] not in ".!?:;\"'”»)" and b[:1].islower() \
-        and not _parece_linha_de_codigo(a) and not _parece_linha_de_codigo(b)
+    if not a or a[-1] in ".!?:;\"'”»)" or _parece_linha_de_codigo(a) \
+            or _parece_linha_de_codigo(b):
+        return False
+    if b[:1].islower():
+        return True
+    return b[:1].isupper() and _acaba_sem_fechar_frase(a)
+
+
+# Palavras que nao terminam frase: quem acaba nelas foi cortado no meio.
+_NAO_FECHAM_FRASE = frozenset((
+    "a o as os um uma uns umas de da do das dos em na no nas nos num numa ao aos "
+    "à às pela pelo pelas pelos para por com sem sob sobre entre até e que mas "
+    "nem como seu sua seus suas meu minha the an of and to in on at by for with "
+    "from into than").split())
+
+
+def _acaba_sem_fechar_frase(texto) -> bool:
+    """O texto acaba numa palavra que nao fecha frase (ver `_NAO_FECHAM_FRASE`)?
+
+    Exige ao menos quatro palavras antes: "Rua da" sozinha pode ser rotulo,
+    e verso curto termina como quiser.
+    """
+    palavras = texto.split()
+    return (len(palavras) >= 5 and "\n" not in texto
+            and palavras[-1].lower() in _NAO_FECHAM_FRASE)
+
+
+# "Table 4: ...", "Figure 2.1 - ...", "Listing 3." (os rotulos em portugues
+# estao em `_RE_LEGENDA_FORTE`).
+_RE_LEGENDA_EM_INGLES = re.compile(
+    r"^\s*(?:figures?|tables?|charts?|listings?|exhibits?)\s*\.?\s*\d+(?:[.\-]\d+)*"
+    r"\s*[:.–—\-]", re.IGNORECASE)
+
+
+def continua_na_pagina_seguinte(tipo_anterior, texto_anterior, hifen_final, tipo, texto) -> bool:
+    """O primeiro bloco da pagina continua o ultimo da pagina anterior?
+
+    Usado pelo leitor do computador e pelo do celular para costurar o
+    paragrafo que a quebra de pagina partiu. Continua quando:
+      * o de cima terminou em hifen de quebra e o de baixo vem em minuscula;
+      * o de cima nao fechou a frase e o de baixo vem em minuscula, ou em
+        Maiuscula depois de uma palavra que nao fecha frase ("...da Cidade
+        de" | "Tingen");
+      * o de cima e um paragrafo de prosa (sete palavras ou mais, sem quebra
+        de verso, sem ser legenda) que parou numa letra ou virgula, e o de
+        baixo comeca em Maiuscula: a pagina cortou a frase num nome proprio
+        ("...um cidadao de Loen, no Continente do Norte" | "Reino, Condado
+        de Awwa"). Titulo e verso tem tipo proprio ou sao curtos ("Compre
+        agora e leia", "A Autora"); paragrafo de prosa que acaba sem
+        pontuacao e paragrafo cortado.
+    """
+    if tipo_anterior not in ("paragrafo", "citacao") or tipo != tipo_anterior:
+        return False
+    texto = (texto or "").lstrip()
+    if not texto:
+        return False
+    if hifen_final:
+        return texto[:1].islower()
+    fim = (texto_anterior or "").rstrip()
+    if not fim or fim[-1] in ".!?:;\"'”»)…":
+        return False
+    if texto[:1].islower() or _frase_interrompida(fim, texto):
+        return True
+    if not (texto[:1].isupper() and len(fim) >= 45 and len(fim.split()) >= 7
+            and "\n" not in fim and (fim[-1].isalpha() or fim[-1] == ",")
+            and not _RE_LEGENDA_FORTE.match(fim) and not _RE_LEGENDA_EM_INGLES.match(fim)
+            and not _RE_ENTRADA_NOVA.match(fim) and not _parece_linha_de_codigo(fim)):
+        return False
+    # Titulo de secao que ficou como paragrafo ("Revisando o seu codigo:
+    # trabalhando com numeros"): curto e partido por dois-pontos.
+    if len(fim) < 80 and ":" in fim[:-1]:
+        return False
+    # O de baixo nao pode ser outra coisa que comeca a pagina: legenda
+    # ("Table 4: ..."), entrada numerada ("CXLVII A exposicao", "3 Metodos")
+    # ou linha curta sem ponto final, com cara de titulo ("Scaled Dot-Product
+    # Attention"). A continuacao de verdade traz o resto da frase.
+    palavras = texto.split()
+    primeira = palavras[0].strip(".,;:—–-")
+    if (_RE_LEGENDA_FORTE.match(texto) or _RE_LEGENDA_EM_INGLES.match(texto)
+            or _RE_ENTRADA_NOVA.match(texto) or primeira.isdigit() or re.fullmatch(r"[IVXLCDM]{2,7}", primeira)
+            or (len(palavras) < 6 and texto.rstrip()[-1:] not in ".!?…\"”»)")):
+        return False
+    return True
 
 
 _RE_ROTULO_DE_SECAO = re.compile(
@@ -2435,7 +2638,7 @@ _RE_CAPITULO = re.compile(r"^(?:cap[ií]tulo|chapter)\s+\d{1,3}$", re.IGNORECASE
 # ------------------------------------------ sumario, bibliografia e verso
 # Rotulo que abre o sumario impresso (ou o indice do fim do livro).
 _RE_ROTULO_SUMARIO = re.compile(
-    r"^\s*(?:sum[aá]rio|[ií]ndice(?:\s+(?:geral|remissivo|onom[aá]stico|anal[ií]tico))?|"
+    r"^\s*(?:sum[aá]rio|[ií]ndices?(?:\s+(?:geral|remissivo|onom[aá]stico|anal[ií]tico))?|"
     r"conte[uú]do|contents|table\s+of\s+contents)\s*$", re.IGNORECASE)
 # Linha do sumario que e so o pontilhado e/ou o numero da pagina.
 _RE_SO_PONTILHADO = re.compile(r"^[\s.…·_]*\d{0,4}[\s.…·_]*$")
@@ -2460,6 +2663,30 @@ def _entrada_sem_pagina(texto) -> str:
     """Entrada de sumario sem o pontilhado e sem o numero da pagina."""
     entrada = re.sub(r"\s+\d{1,4}$", "", (texto or "").strip())
     return _RE_PONTILHADO_FINAL.sub("", entrada).strip()
+
+
+# Linha que abre com o rotulo e o numero de um capitulo ("CAPITULO 12:
+# O MORDOMO", "Chapter 3"). Varias delas em sequencia sao um sumario.
+_RE_ROTULO_CAPITULO_NUM = re.compile(r"^\s*(?:cap[ií]tulo|chapter)\s+(\d{1,4})\b", re.IGNORECASE)
+
+
+def _sequencia_de_capitulos(textos, minimo=5) -> bool:
+    """As linhas trazem uma serie de capitulos numerados em ordem crescente?
+
+    "CAPITULO 40: ..." | "CAPITULO 41: ..." | "CAPITULO 42: ..." so existe
+    num sumario: no texto do livro cada capitulo abre numa pagina sua. E a
+    prova de sumario de quem nao tem o rotulo "Sumario" nem o pontilhado
+    ate o numero da pagina (o conversor os perdeu).
+    """
+    numeros = []
+    for texto in textos:
+        achado = _RE_ROTULO_CAPITULO_NUM.match(texto or "")
+        if achado:
+            numeros.append(int(achado.group(1)))
+    if len(numeros) < minimo:
+        return False
+    crescentes = sum(1 for a, b in zip(numeros, numeros[1:]) if b > a)
+    return crescentes >= (len(numeros) - 1) * 0.8
 
 
 def _forma_de_sumario(textos) -> bool:
@@ -3484,6 +3711,7 @@ class MotorReflow:
         caixas_de_formula = []
         if not self.camada_ocr:
             blocos_texto = _reatar_linhas_partidas(blocos_texto)
+            blocos_texto = _reunir_palavras_espalhadas(blocos_texto)
         icones = []
         if not self.camada_ocr:
             blocos_texto, icones = _tirar_icones(blocos_texto)
@@ -4076,8 +4304,11 @@ class MotorReflow:
         # Sumario em que quase toda entrada abre com o numero da secao.
         textos = [_texto_da_linha(l).strip() for b in blocos_texto for l in b.get("lines", [])]
         textos = [t for t in textos if t]
+        # (Ou com o rotulo do capitulo: "CAPITULO 156: MELISSA, QUE TEM UMA
+        # VISAO DE LONGO" | "PRAZO" -- a linha sem rotulo e o resto do titulo.)
         self._sumario_numerado = bool(textos) and sum(
-            1 for t in textos if _RE_INICIO_SECAO.match(t)) >= len(textos) * 0.6
+            1 for t in textos if _RE_INICIO_SECAO.match(t) or _RE_ROTULO_CAPITULO_NUM.match(t)
+        ) >= len(textos) * 0.6
 
     def _linhas_de_texto(self, numero) -> list:
         """Linhas de texto da pagina `numero`, como o extrator as entrega
@@ -4129,7 +4360,8 @@ class MotorReflow:
                 break
             cheias = [t for t in linhas if (t or "").strip()]
             if (any(_RE_ROTULO_SUMARIO.match(t) for t in cheias[:5])
-                    or sum(1 for t in cheias if _RE_PONTILHADO.search(t)) >= 3):
+                    or sum(1 for t in cheias if _RE_PONTILHADO.search(t)) >= 3
+                    or _sequencia_de_capitulos(cheias)):
                 memoria[atual] = True
                 resultado = True
                 break
@@ -4982,6 +5214,20 @@ class MotorReflow:
         ultima, primeira = linhas_a[-1], linhas_b[0]
         if self.camada_ocr:
             return self._continua_ocr(linhas_a, ultima, primeira)
+        # Sumario de capitulos, uma entrada por bloco: o titulo que nao coube
+        # numa linha continua no bloco de baixo, sem o rotulo ("CAPITULO 156:
+        # MELISSA, QUE TEM UMA VISAO DE LONGO" | "PRAZO"). Entrada nova sempre
+        # abre com o rotulo; a linha sem ele, logo abaixo, e o resto do titulo.
+        if self._sumario_nesta and ultima.get("bbox") and primeira.get("bbox"):
+            entrada = " ".join(_texto_da_linha(l).strip() for l in linhas_a).strip()
+            resto = _texto_da_linha(primeira).strip()
+            altura = max(1.0, ultima["bbox"][3] - ultima["bbox"][1])
+            if (_RE_ROTULO_CAPITULO_NUM.match(entrada) and resto
+                    and not _RE_ENTRADA_NOVA.match(resto)
+                    and not _RE_ROTULO_SUMARIO.match(resto)
+                    and not _RE_SO_NUMERO.match(resto)
+                    and 0 <= primeira["bbox"][1] - ultima["bbox"][3] <= altura * 0.9):
+                return True
         # A linha justificada chega em pedacos (palavra por palavra, ou a
         # palavra de codigo num pedaco so dela): quem decide e a linha
         # INTEIRA. Medindo so o ultimo pedaco ("function", em letra menor)
@@ -5762,6 +6008,18 @@ class MotorReflow:
             return None
         return achado
 
+    def _linha_centrada(self, linha) -> bool:
+        """A linha esta centrada na coluna de texto da pagina (e nao so e
+        curta, alinhada a esquerda)?"""
+        coluna = self._coluna_pagina
+        if not coluna or linha.get("x0") is None or linha.get("x1") is None:
+            return False
+        esquerda, direita = coluna
+        largura = max(1.0, direita - esquerda)
+        x0, x1 = linha["x0"], linha["x1"]
+        return (x0 > esquerda + largura * 0.05 and x1 - x0 <= largura * 0.8
+                and abs((x0 + x1) / 2 - (esquerda + direita) / 2) <= max(6.0, largura * 0.04))
+
     def _hifen_pertence(self, antes, depois) -> bool:
         """O hifen no fim da linha e da PALAVRA, nao da quebra?
 
@@ -5794,6 +6052,18 @@ class MotorReflow:
                         and (vocabulario.get(a, 0) >= 2
                              or bool(_RE_FIM_DE_VERBO.search(a))))
             return junto not in _NAO_SAO_ENCLISE and bool(_RE_FIM_DE_VERBO.search(a))
+        # Prefixo que so existe com hifen ("recem-formado", "alem-mar",
+        # "vice-rei"): a linha quebrou NO hifen da palavra. Tirar o hifen dava
+        # "recemformado". So nao fica se o livro escreve a palavra junta.
+        if a in _PREFIXOS_SEMPRE_COM_HIFEN and len(b) >= 2:
+            return vocabulario is None or vocabulario.get(junto, 0) == 0
+        # Prefixo que tambem e silaba ("pos-", "pre-", "ex-", "bem-", "sem-"):
+        # so com o vocabulario do livro, e quando o resto e uma palavra que o
+        # livro usa sozinha ("pos-guerra"; "pro-prio" junta, "prio" nao existe).
+        if (a in _PREFIXOS_TALVEZ_COM_HIFEN and vocabulario is not None
+                and len(b) >= 4 and vocabulario.get(junto, 0) == 0
+                and vocabulario.get(b, 0) >= 2):
+            return True
         if vocabulario is not None:
             # Composto que o livro escreve com hifen em outros lugares
             # ("norte-americano") e nunca junto.
@@ -5930,6 +6200,16 @@ class MotorReflow:
             if len(texto) <= 220 and _RE_LEGENDA_DO_OCR.match(texto):
                 return Bloco("legenda", texto)
             return Bloco("paragrafo", texto, mono=faixas_mono, hifen_final=hifen_final)
+        # Abertura de capitulo do tamanho do texto ("Capitulo 1: Carmesim"
+        # centrado no alto da pagina): sem letra maior nem negrito, so a forma
+        # diz que e titulo -- o rotulo com o numero, numa linha so dele,
+        # centrada na coluna ou com o separador antes do nome ("Capitulo 9:
+        # O Caderno" na margem: frase nenhuma tem essa forma). Na pagina de
+        # sumario a mesma linha e entrada.
+        if (len(linhas) == 1 and len(texto) <= 100 and _RE_ABERTURA_CAPITULO.match(texto)
+                and not self._sumario_nesta
+                and (self._linha_centrada(linhas[0]) or _RE_CAPITULO_COM_SEPARADOR.match(texto))):
+            return Bloco("titulo", texto, nivel=1)
         if tamanho >= corpo * 1.55:
             return Bloco("titulo", texto, nivel=1)
         if tamanho >= corpo * 1.22:

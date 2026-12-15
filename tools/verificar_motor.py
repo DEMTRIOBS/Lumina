@@ -35,6 +35,8 @@ FIM_DE_FRASE = '.!?:;…"”’»)]—–'
 HIFEN_INVISIVEL = chr(0xAD)
 _RE_HIFEN_SOLTO = re.compile(r"[a-zà-ÿ]{2,}- [a-zà-ÿ]{2,}")
 _RE_SO_NUMERO = re.compile(r"^[\d\s.,:%/()\-–—]+$")
+# Separador de cena do romance ("...", "* * *", "~"): e do livro, nao defeito.
+_RE_SEPARADOR_DE_CENA = re.compile(r"^[\s.…*·•~#◆◇❖⁂—–-]{1,12}$")
 _RE_TITULO_NUMERADO = re.compile(r"^\d{1,2}(\.\d{1,2}){1,3}\.?\s+[A-ZÀ-Ý]")
 _RE_CAPITULO = re.compile(r"^(cap[ií]tulo|chapter|parte|ap[êe]ndice)\s+[\dIVXLC]+\b", re.I)
 _RE_ESPACO_PONTUACAO = re.compile(r"[a-zà-ÿ] [,;](\s|$)|[a-zà-ÿ] \.(\s|$)")
@@ -340,6 +342,8 @@ def suspeitas_do_livro(paginas, render="", perdas=None):
             curto_legitimo = (ficha or _RE_DATA_OU_CREDITO.search(limpo)
                               or _RE_ENTRADA_DE_INDICE.search(limpo))
 
+            if _RE_SEPARADOR_DE_CENA.match(limpo):
+                continue
             if _RE_SO_NUMERO.match(limpo):
                 # O numero da estrofe, seguido dos versos dela, e do poema.
                 depois = proximo or _vizinho(paginas, numero, +1)
@@ -379,7 +383,8 @@ def suspeitas_do_livro(paginas, render="", perdas=None):
 
     total = max(1, len(ordem))
     for trecho, onde in vistos.items():
-        if len(onde) >= max(5, total // 12) and len(trecho) >= 3:
+        if (len(onde) >= max(5, total // 12) and len(trecho) >= 3
+                and not _RE_SEPARADOR_DE_CENA.match(trecho)):
             anotar("repetido", min(onde), "%s  (em %d paginas)" % (trecho, len(onde)))
     return achados
 

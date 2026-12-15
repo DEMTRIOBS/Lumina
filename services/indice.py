@@ -46,7 +46,10 @@ _MAX_BLOCO = 700
 # Um paragrafo maior que isto e quebrado em frases ate caber.
 _CORTE_DURO = 900
 
-_VERSAO_INDICE = 5
+# 6: o motor passou a reconhecer capitulos do tamanho do texto e a costurar o
+# paragrafo partido pela pagina; o indice antigo tinha o texto e os capitulos
+# de antes (num livro convertido, todo resultado caia em "Comecar").
+_VERSAO_INDICE = 6
 
 _RE_ESPACOS = re.compile(r"\s+")
 _RE_PARAGRAFO = re.compile(r"\n\s*\n")

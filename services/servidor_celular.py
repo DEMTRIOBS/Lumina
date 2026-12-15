@@ -503,16 +503,9 @@ def _continua_paragrafo(anterior, tipo, texto):
     """
     if not anterior:
         return False
+    from services.reflow import continua_na_pagina_seguinte
     tipo_anterior, texto_anterior, hifen_final = anterior
-    if tipo_anterior not in ("paragrafo", "citacao") or tipo != tipo_anterior:
-        return False
-    texto = (texto or "").lstrip()
-    if not texto:
-        return False
-    if hifen_final:
-        return texto[:1].islower()
-    final = texto_anterior.rstrip()[-1:]
-    return texto[:1].islower() and final not in ".!?:;\"'”»)"
+    return continua_na_pagina_seguinte(tipo_anterior, texto_anterior, hifen_final, tipo, texto)
 
 
 def _mapa_canonico(motor, blocos):

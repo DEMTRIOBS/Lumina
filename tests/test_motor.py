@@ -3020,5 +3020,201 @@ class TestTextoDoQuadroEscaneado(unittest.TestCase):
         self.assertFalse(_ocr_legivel(self._blocos(["ROLL UP"])))
 
 
+class TestLivroConvertidoDePdf(unittest.TestCase):
+    """Romance convertido de PDF (e o PDF dele): capitulos do tamanho do
+    texto, sumario sem pontilhado, paragrafo partido pela pagina."""
+
+    def test_abertura_de_capitulo_do_tamanho_do_texto_e_titulo(self):
+        def montar(pg):
+            _centrada(pg, 90, "Capitulo 12: O Mordomo Klee")
+            pg.insert_textbox(fitz.Rect(72, 120, 523, 700), FRASE * 10, fontsize=11,
+                              fontname="tiro")
+        blocos = _blocos(_livro_de_prosa(montar), 2)
+        titulos = [(b.texto, b.nivel) for b in blocos if b.tipo == "titulo"]
+        self.assertIn(("Capitulo 12: O Mordomo Klee", 1), titulos)
+
+    def test_capitulo_citado_no_texto_nao_vira_titulo(self):
+        # Mesma forma, mas alinhado a esquerda como o paragrafo: e texto.
+        def montar(pg):
+            pg.insert_text((72, 90), "Capitulo 12 mostra como o mordomo chegou", fontsize=11,
+                           fontname="tiro")
+            pg.insert_textbox(fitz.Rect(72, 120, 523, 700), FRASE * 10, fontsize=11,
+                              fontname="tiro")
+        blocos = _blocos(_livro_de_prosa(montar), 2)
+        self.assertFalse(any(b.tipo == "titulo" and "mordomo" in (b.texto or "")
+                             for b in blocos), [(b.tipo, b.texto) for b in blocos])
+
+    def test_sumario_de_capitulos_sem_pontilhado(self):
+        entradas = ["CAPITULO 40: CURRICULO DE MISTICISMO", "CAPITULO 41: AUDREY E SUA SUSIE",
+                    "CAPITULO 42: O MORDOMO KLEE",
+                    "CAPITULO 43: MELISSA, QUE TEM UMA VISAO DE LONGO", "PRAZO",
+                    "CAPITULO 44: DESTINO", "CAPITULO 45: RETORNO", "CAPITULO 46: RETRATO",
+                    "CAPITULO 47: A FALTA DE DINHEIRO DO VELHO NEIL"]
+
+        def montar(pg):
+            for i, entrada in enumerate(entradas):
+                _centrada(pg, 90 + i * 22, entrada)
+        textos = [(b.tipo, b.nivel, b.texto) for b in _blocos(_livro_de_prosa(montar), 2)
+                  if b.texto]
+        so_textos = [t for _tipo, _nivel, t in textos]
+        # Uma entrada por linha; o titulo que nao coube volta inteiro.
+        self.assertIn("CAPITULO 43: MELISSA, QUE TEM UMA VISAO DE LONGO PRAZO", so_textos)
+        self.assertIn("CAPITULO 44: DESTINO", so_textos)
+        self.assertEqual(len(so_textos), len(entradas) - 1, so_textos)
+        # Entrada de sumario nao e abertura de capitulo.
+        self.assertFalse(any(tipo == "titulo" and nivel == 1 for tipo, nivel, _t in textos))
+
+    def test_sequencia_de_capitulos(self):
+        from services.reflow import _sequencia_de_capitulos
+        self.assertTrue(_sequencia_de_capitulos(
+            ["CAPITULO %d: NOME" % n for n in range(40, 46)]))
+        # Poucos, ou fora de ordem (texto que cita capitulos), nao.
+        self.assertFalse(_sequencia_de_capitulos(["Capitulo 3: A", "Capitulo 4: B"]))
+        self.assertFalse(_sequencia_de_capitulos(
+            ["Capitulo %d" % n for n in (9, 2, 7, 1, 5, 3)]))
+
+    @staticmethod
+    def _bloco_justificado(fileira_final):
+        linhas = [_linha_simples("linha cheia de texto corrido numero %d ate a margem" % i,
+                                 32, 10 + i * 13, 370, 22 + i * 13) for i in range(3)]
+        return _bloco_cru(linhas + fileira_final)
+
+    def test_palavras_espalhadas_voltam_para_a_mesma_linha(self):
+        from services.reflow import _reunir_palavras_espalhadas
+        bloco = self._bloco_justificado([_linha_simples("seu", 32, 49, 50, 61),
+                                         _linha_simples("passado.", 323, 49, 368, 61)])
+        saida = _reunir_palavras_espalhadas([bloco])
+        textos = [_texto_cru(l) for l in saida[0]["lines"]]
+        self.assertEqual(len(textos), 4, textos)
+        self.assertEqual(textos[-1], "seu passado.")
+
+    def test_abertura_com_separador_na_margem_e_titulo(self):
+        def montar(pg):
+            pg.insert_text((72, 90), "Capitulo 9: O Caderno", fontsize=11, fontname="tiro")
+            pg.insert_textbox(fitz.Rect(72, 120, 523, 700), FRASE * 10, fontsize=11,
+                              fontname="tiro")
+        blocos = _blocos(_livro_de_prosa(montar), 2)
+        self.assertIn(("Capitulo 9: O Caderno", 1),
+                      [(b.texto, b.nivel) for b in blocos if b.tipo == "titulo"])
+
+    def test_espaco_igual_entre_as_palavras_e_linha_esticada(self):
+        from services.reflow import _reunir_palavras_espalhadas
+        # Bloco do alto da pagina: uma linha cheia e a esticada, com o mesmo
+        # vao entre "terminando", "de" e "queimar.".
+        bloco = _bloco_cru([
+            _linha_simples("redor da mesa, assim como o Talisma dos Sonhos que estava", 32, 4, 370, 17),
+            _linha_simples("terminando", 32, 17, 90, 30), _linha_simples("de", 201, 17, 215, 30),
+            _linha_simples("queimar.", 326, 17, 368, 30)])
+        textos = [_texto_cru(l) for l in _reunir_palavras_espalhadas([bloco])[0]["lines"]]
+        self.assertEqual(textos[-1], "terminando de queimar.")
+        # Duas linhas so, com um vao: a de baixo e a ultima e a unica partida.
+        bloco = _bloco_cru([
+            _linha_simples("agora confirmar que voce realmente perdeu partes de suas", 32, 4, 370, 17),
+            _linha_simples("devido", 32, 17, 66, 30), _linha_simples("a", 362, 17, 368, 30)])
+        textos = [_texto_cru(l) for l in _reunir_palavras_espalhadas([bloco])[0]["lines"]]
+        self.assertEqual(textos[-1], "devido a")
+
+    def test_tabela_sem_grade_nao_e_reunida(self):
+        from services.reflow import _reunir_palavras_espalhadas
+        # Quase toda linha em pedacos: celulas de tabela, nao linha esticada.
+        linhas = []
+        for i in range(4):
+            y = 10 + i * 13
+            linhas += [_linha_simples("Nome %d" % i, 32, y, 90, y + 12),
+                       _linha_simples("Idade", 200, y, 240, y + 12),
+                       _linha_simples("Cidade", 320, y, 370, y + 12)]
+        bloco = _bloco_cru(linhas)
+        self.assertIs(_reunir_palavras_espalhadas([bloco])[0], bloco)
+        # ... nem a fileira que nao chega a margem direita.
+        curta = self._bloco_justificado([_linha_simples("seu", 32, 49, 50, 61),
+                                         _linha_simples("fim.", 200, 49, 230, 61)])
+        self.assertEqual(len(_reunir_palavras_espalhadas([curta])[0]["lines"]), 5)
+
+    def test_paragrafo_partido_pela_pagina_num_nome_proprio(self):
+        from services.reflow import continua_na_pagina_seguinte as continua
+        self.assertTrue(continua(
+            "paragrafo", "Klein Moretti, um cidadao de Loen, no Continente do Norte", False,
+            "paragrafo", "Reino, Condado de Awwa, Cidade de Tingen."))
+        # A regra antiga continua valendo: minuscula, e hifen de quebra.
+        self.assertTrue(continua("paragrafo", "Ele guardou lentamente", False,
+                                 "paragrafo", "seus documentos."))
+        self.assertTrue(continua("paragrafo", "uma men-", True, "paragrafo", "sagem de erro."))
+
+    def test_o_que_nao_e_continuacao_entre_paginas(self):
+        from services.reflow import continua_na_pagina_seguinte as continua
+        longo = "e o caminho seguia pela estrada de terra ate a casa do velho Neil"
+        casos = [
+            ("A frase acabou com ponto final e tudo.", "Klein chegou."),
+            ("Compre agora e leia", "Reuna o conhecimento de programacao."),  # curto
+            (longo, "Table 4: The Transformer generalizes well."),            # legenda
+            (longo, "CXLVII A exposicao retrospectiva"),                      # entrada
+            (longo, "Scaled Dot-Product Attention"),                          # titulo
+            ("Revisando o seu codigo: trabalhando com numeros e textos", "Crie um arquivo."),
+            ("Figure 181. Botao de Create Branch no macOS e no Linux tambem",
+             "No Windows, isto e feito ao digitar."),
+            ("E as tuas maos, ao largo,\nungindo divindades sobre os tapetes velhos",
+             "Scismam Ibis, pagaos."),                                        # verso
+            ("talvez, e ja sabe para que servem os sonhos" + chr(0x2026), "(uma pausa)"),
+        ]
+        for fim, comeco in casos:
+            self.assertFalse(continua("paragrafo", fim, False, "paragrafo", comeco), (fim, comeco))
+        # Tipos diferentes (titulo, codigo) nunca se costuram.
+        self.assertFalse(continua("titulo", longo, False, "paragrafo", "Reino, Condado."))
+
+    def test_frase_que_acaba_em_preposicao_continua_em_maiuscula(self):
+        from services.reflow import _frase_interrompida
+        self.assertTrue(_frase_interrompida(
+            "Eu tambem sou membro da equipe Falcoes Noturnos da Cidade de",
+            "Tingen, especializado em lidar com incidentes."))
+        # Curto (rotulo, verso) ou frase fechada: nao.
+        self.assertFalse(_frase_interrompida("Rua da", "Oliveira"))
+        self.assertFalse(_frase_interrompida("Ele chegou cedo na cidade de manha.", "Tingen"))
+        # Estrofe (versos com quebra propria): o verso seguinte e outro verso.
+        self.assertFalse(_frase_interrompida(
+            "As armas e os baroes assinalados\nQue da ocidental praia de", "Lusitana"))
+
+    def test_hifen_de_prefixo_fica(self):
+        from collections import Counter
+        motor = MotorReflow(_livro_de_prosa(lambda pg: None))
+        motor._vocabulario = Counter({"guerra": 3, "formado": 2})
+        motor._hifenizadas = Counter()
+        self.assertTrue(motor._hifen_pertence("Ele tambem e um recém", "formado no curso"))
+        self.assertTrue(motor._hifen_pertence("no periodo pós", "guerra a cidade"))
+        # Silaba que parece prefixo: "pró-prio" e "próprio".
+        self.assertFalse(motor._hifen_pertence("o seu pró", "prio quarto"))
+        # O livro escreve a palavra junta em outro lugar: junta aqui tambem.
+        motor._vocabulario["recémformado"] = 1
+        self.assertFalse(motor._hifen_pertence("um recém", "formado"))
+        # Sem o vocabulario do livro, so o prefixo que nunca e silaba.
+        motor._vocabulario = None
+        self.assertTrue(motor._hifen_pertence("um recém", "formado"))
+        self.assertFalse(motor._hifen_pertence("no periodo pós", "guerra"))
+
+
+class TestSumarioEmbutidoDeUmaEntrada(unittest.TestCase):
+    """O marcador "Comecar" do conversor nao e o sumario do livro."""
+
+    def _doc(self, paginas, toc):
+        doc = fitz.open()
+        for _ in range(paginas):
+            doc.new_page()
+        doc.set_toc(toc)
+        return doc
+
+    def test_marcador_unico_em_livro_grande_e_ignorado(self):
+        from services import sumario
+        doc = self._doc(40, [[1, "Comecar", 1]])
+        self.assertEqual(sumario.embutido(doc), [])
+        # Sem titulos nem sumario impresso, o painel ainda mostra o marcador.
+        self.assertEqual(sumario.disponivel(doc), [[1, "Comecar", 1]])
+
+    def test_sumario_de_verdade_fica(self):
+        from services import sumario
+        toc = [[1, "Um", 1], [1, "Dois", 5]]
+        self.assertEqual(sumario.embutido(self._doc(40, toc)), toc)
+        # Livro curto com uma entrada so tambem fica.
+        self.assertEqual(sumario.embutido(self._doc(5, [[1, "Unico", 1]])), [[1, "Unico", 1]])
+
+
 if __name__ == "__main__":
     unittest.main()
