@@ -190,6 +190,8 @@ class TelaLeitor(ctk.CTkFrame):
         self.pagina_atual = 0
         self.total_paginas = 0
         self.media_palavras = 0.0
+        # Ritmo da pessoa (services/ritmo_leitura.py), medido ao abrir o livro.
+        self.palavras_por_minuto = float(PALAVRAS_POR_MINUTO)
         self.prefs_livro = {}
         self.extras = {}          # aba -> itens descobertos no livro
         self._abas_atuais = None
@@ -844,6 +846,7 @@ class TelaLeitor(ctk.CTkFrame):
         self.controlador.title(f"{titulo} — {APP_NOME}")
 
         self.media_palavras = self.pdf_service.contar_palavras_amostra(documento)
+        self._medir_ritmo(id_livro)
 
         self._fechar_painel()
         self.painel_ia.grid_remove()
@@ -862,6 +865,7 @@ class TelaLeitor(ctk.CTkFrame):
             amostra = getattr(self.motor, "_amostra_ocr", "")
             if self.media_palavras < 50:
                 self.media_palavras = max(250, len(amostra.split()) // 3)
+                self._medir_ritmo(id_livro)
                 self._atualizar_rodape()
             try:
                 from services import ocr
@@ -6033,6 +6037,19 @@ class TelaLeitor(ctk.CTkFrame):
         faltam = None if fim is None else max(0, fim - self.pagina_atual - 1)
         return titulo, faltam
 
+    def _medir_ritmo(self, id_livro):
+        """Palavras por minuto DESTA pessoa para o tempo restante do rodape:
+        o ritmo dela neste livro, nos outros, ou os 220 fixos de sempre se
+        ainda nao ha leitura medida (services/ritmo_leitura.py). Uma vez por
+        abertura -- uma consulta pequena --, nunca a cada pagina."""
+        try:
+            from services import ritmo_leitura
+            ritmo = ritmo_leitura.estimar_ritmo(id_livro, self.media_palavras)
+            self.palavras_por_minuto = max(1.0, float(ritmo.palavras_por_minuto))
+        except Exception as erro:
+            print(f"[Leitor] Ritmo de leitura: {erro}")
+            self.palavras_por_minuto = float(PALAVRAS_POR_MINUTO)
+
     def _atualizar_capitulo(self):
         """Devolve o trecho "capitulo: ~N min" do rodape ("" se nao ha)."""
         titulo, faltam = self._capitulo_atual()
@@ -6045,7 +6062,7 @@ class TelaLeitor(ctk.CTkFrame):
             return ""
         if faltam == 0:
             return "fim do capítulo"
-        minutos = int(faltam * self.media_palavras / PALAVRAS_POR_MINUTO)
+        minutos = int(faltam * self.media_palavras / max(1.0, self.palavras_por_minuto))
         if minutos < 1:
             return "capítulo: menos de 1 min"
         if minutos >= 60:
@@ -6073,7 +6090,9 @@ class TelaLeitor(ctk.CTkFrame):
             # conta dava "0 min" -- lido como "ultima pagina" em plena metade.
             tempo = f"{restantes} pág. restantes"
         else:
-            minutos = int(restantes * self.media_palavras / PALAVRAS_POR_MINUTO)
+            # No ritmo DESTA pessoa (medido ao abrir o livro), nao numa media
+            # de adulto lendo prosa: so uma divisao por pagina virada.
+            minutos = int(restantes * self.media_palavras / max(1.0, self.palavras_por_minuto))
             if minutos >= 60:
                 tempo = f"~{minutos // 60}h {minutos % 60}min restantes"
             elif minutos >= 1:

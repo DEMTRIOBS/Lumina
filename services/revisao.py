@@ -9,9 +9,16 @@ simples, previsivel e sem parametros para o usuario ajustar.
 
 TABELAS (criadas em database/sqlite_db.py, pelo mecanismo normal de
 inicializacao -- `CREATE TABLE IF NOT EXISTS`, nunca altera as existentes):
-  cartoes_revisao  um cartao por grifo (id_grifo UNIQUE) ou livre (NULL)
-  leitura_diaria   segundos e paginas por (data, livro); alimentada por
-                   BancoBiblioteca.somar_tempo_leitura / definir_pagina
+  cartoes_revisao    um cartao por grifo (id_grifo UNIQUE) ou livre (NULL)
+  historico_revisao  uma linha por resposta, com o estado ANTES dela
+  leitura_diaria     segundos e paginas por (data, livro); alimentada por
+                     BancoBiblioteca.somar_tempo_leitura / definir_pagina
+
+AGENDAMENTO QUE APRENDE: com historico suficiente, um modelo de esquecimento
+treinado nas respostas da propria pessoa (services/modelo_esquecimento.py)
+passa a escolher a data da proxima revisao -- mas so se, nas respostas mais
+recentes, ele previu a memoria dela melhor que o SM-2. Sem dado, ou sem
+vitoria clara, o SM-2 segue exatamente como sempre foi.
 
 DATAS: tudo em data LOCAL 'AAAA-MM-DD'. "Revisar hoje" e "dias seguidos" sao
 conceitos do calendario da pessoa, nao de UTC.
@@ -20,14 +27,22 @@ Todas as funcoes aceitam `hoje` (datetime.date) para teste; a interface nao
 precisa passar.
 """
 import datetime as _dt
+import json
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
-from database.sqlite_db import conexao
+from core.texto import plural
+from database.sqlite_db import conexao, fechar_conexao
+from services import modelo_esquecimento as esq
 
 FACILIDADE_INICIAL = 2.5
 FACILIDADE_MINIMA = 1.3
+# Teto do intervalo: o SM-2 multiplica o intervalo a cada acerto, e depois de
+# umas 30 respostas certas seguidas a data passava do ano 9999 (OverflowError
+# ao somar os dias). Cem anos ja e "nunca mais".
+INTERVALO_MAXIMO_DIAS = 36500
 # Um dia so conta para a sequencia com leitura de verdade: abrir o livro por
 # engano e fechar em 5 segundos nao deveria manter (nem criar) uma sequencia.
 MINIMO_SEGUNDOS_DIA = 60
@@ -36,6 +51,16 @@ _CHAVE_AUTO = "revisao_auto_grifos"      # '1' cria cartao para grifo novo
 _CHAVE_MARCO = "revisao_ultimo_grifo"    # maior id_grifo ja sincronizado
 _CHAVE_META = "meta_minutos_dia"         # 0 = sem meta
 _CHAVE_META_AVISADA = "meta_avisada_em"  # dia em que o aviso ja apareceu
+_CHAVE_MODELO = "revisao_modelo_pessoal" # JSON do ultimo treino (adotado ou nao)
+
+# Retreino: a cada RETREINO_A_CADA respostas novas ou no primeiro dia com
+# resposta nova depois do ultimo treino -- o que vier antes. Treinar custa
+# de centesimos a ~meio segundo (5000 respostas); roda numa thread propria,
+# nunca na da interface. Os testes desligam o "em fundo" para ficarem
+# deterministicos.
+RETREINO_A_CADA = 50
+TREINO_EM_SEGUNDO_PLANO = True
+_trava_treino = threading.Lock()
 
 # Opcoes oferecidas na interface (minutos por dia; 0 desliga).
 METAS_DIARIAS = (0, 10, 20, 30, 45, 60)
@@ -72,7 +97,7 @@ def calcular_sm2(facilidade: float, intervalo_dias: int, repeticoes: int,
     elif repeticoes == 1:
         novo_intervalo = 6
     else:
-        novo_intervalo = max(1, round(intervalo_dias * facilidade))
+        novo_intervalo = min(INTERVALO_MAXIMO_DIAS, max(1, round(intervalo_dias * facilidade)))
     erro = 5 - nota
     facilidade = max(FACILIDADE_MINIMA, facilidade + 0.1 - erro * (0.08 + erro * 0.02))
     return round(facilidade, 4), novo_intervalo, repeticoes + 1
@@ -97,6 +122,17 @@ class Cartao:
     @property
     def novo(self) -> bool:
         return self.ultima_revisao is None
+
+    @property
+    def dias_agendados(self) -> int:
+        """Dias entre a ultima revisao e a proxima: o intervalo que vale de
+        fato. Com o agendamento pessoal ativo ele pode diferir de
+        `intervalo_dias`, que segue sempre o SM-2 puro."""
+        try:
+            return (_dt.date.fromisoformat(self.proxima_revisao)
+                    - _dt.date.fromisoformat(self.ultima_revisao)).days
+        except (TypeError, ValueError):
+            return self.intervalo_dias
 
 
 # frente/verso vazios num cartao de grifo seguem o grifo e a nota da pagina:
@@ -237,28 +273,236 @@ def contar_pendentes(id_livro: Optional[str] = None, hoje=None) -> int:
 
 
 def registrar_resposta(id_cartao: int, nota: int, hoje=None) -> Cartao:
-    """Aplica o SM-2 e reagenda. Devolve o cartao ja atualizado.
+    """Reagenda o cartao e grava a resposta no historico. Devolve o cartao
+    ja atualizado. E o caminho unico das respostas: a janela de revisao e o
+    celular (POST /api/revisao/responder) chamam esta funcao.
+
+    O estado do SM-2 (facilidade, intervalo_dias, repeticoes) e SEMPRE o do
+    SM-2 puro; o que o modelo pessoal muda, quando adotado, e so a data da
+    proxima revisao. Assim os limites do modelo (metade a dobro do SM-2) sao
+    relativos ao SM-2 de verdade, sem efeito bola de neve de um passo para o
+    outro -- e se um retreino deixar de adotar o modelo, o agendamento volta
+    exatamente ao que o SM-2 daria.
 
     Levanta ValueError para nota fora de 0..5 ou cartao inexistente.
     """
     hoje = _hoje(hoje)
     with conexao() as conn:
         atual = conn.execute(
-            "SELECT facilidade, intervalo_dias, repeticoes FROM cartoes_revisao "
-            "WHERE id_cartao = ?", (int(id_cartao),)).fetchone()
+            "SELECT facilidade, intervalo_dias, repeticoes, proxima_revisao, ultima_revisao "
+            "FROM cartoes_revisao WHERE id_cartao = ?", (int(id_cartao),)).fetchone()
         if atual is None:
             raise ValueError(f"cartão {id_cartao} não existe")
         facilidade, intervalo, repeticoes = calcular_sm2(
             atual["facilidade"], atual["intervalo_dias"], atual["repeticoes"], nota)
+        erros_antes = _erros_anteriores(conn, id_cartao)
+        dias, agendamento = intervalo, "sm2"
+        modelo = _modelo_adotado(conn)
+        if modelo is not None:
+            try:
+                dias = esq.intervalo_personalizado(
+                    modelo, repeticoes, facilidade,
+                    erros_antes + (1 if int(nota) < 3 else 0), intervalo)
+                agendamento = "pessoal"
+            except (ArithmeticError, KeyError, TypeError, ValueError) as erro:
+                # Modelo gravado com defeito: revisar nunca pode parar.
+                print(f"[Revisao] Modelo pessoal ignorado: {erro}")
+                dias = intervalo
         conn.execute("""
             UPDATE cartoes_revisao
                SET facilidade = ?, intervalo_dias = ?, repeticoes = ?,
                    proxima_revisao = ?, ultima_revisao = ?
              WHERE id_cartao = ?
         """, (facilidade, intervalo, repeticoes,
-              (hoje + _dt.timedelta(days=intervalo)).isoformat(), hoje.isoformat(),
+              (hoje + _dt.timedelta(days=dias)).isoformat(), hoje.isoformat(),
               int(id_cartao)))
+        _gravar_historico(conn, int(id_cartao), hoje, int(nota), atual, erros_antes,
+                          dias, agendamento)
+        treinar = _precisa_treinar(conn, hoje)
+    if treinar:
+        _treinar_em_fundo(hoje)
     return obter_cartao(id_cartao)
+
+
+# ============================================== historico e modelo pessoal
+def _data(texto) -> Optional[_dt.date]:
+    try:
+        return _dt.date.fromisoformat(texto) if texto else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _erros_anteriores(conn, id_cartao) -> int:
+    try:
+        linha = conn.execute("SELECT COUNT(*) AS n FROM historico_revisao "
+                             "WHERE id_cartao = ? AND nota < 3", (int(id_cartao),)).fetchone()
+        return int(linha["n"] or 0)
+    except sqlite3.Error:
+        return 0
+
+
+def _gravar_historico(conn, id_cartao, hoje, nota, atual, erros_antes, intervalo_novo,
+                      agendamento):
+    """Uma linha por resposta, com o estado do cartao ANTES dela."""
+    ultima, proxima = _data(atual["ultima_revisao"]), _data(atual["proxima_revisao"])
+    # Cartao novo nao tem "dias desde a anterior": a primeira vez e
+    # aprendizado, nao teste de memoria (o treino a deixa de fora).
+    dias_desde = max(0, (hoje - ultima).days) if ultima else None
+    agendado = max(0, (proxima - ultima).days) if (ultima and proxima) else None
+    try:
+        conn.execute("""
+            INSERT INTO historico_revisao
+                (id_cartao, data, nota, dias_desde_anterior, intervalo_agendado,
+                 intervalo_sm2, repeticoes_antes, facilidade_antes, erros_antes,
+                 intervalo_novo, agendamento)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (id_cartao, hoje.isoformat(), nota, dias_desde, agendado,
+              int(atual["intervalo_dias"] or 0), int(atual["repeticoes"] or 0),
+              float(atual["facilidade"] or FACILIDADE_INICIAL), int(erros_antes),
+              int(intervalo_novo), agendamento))
+    except sqlite3.Error as erro:
+        # Historico e acessorio: nunca pode impedir a resposta de valer.
+        print(f"[Revisao] Historico nao gravado: {erro}")
+
+
+def _respostas_do_historico(conn) -> List[esq.Resposta]:
+    """As revisoes espacadas mais recentes, em ordem cronologica."""
+    linhas = conn.execute("""
+        SELECT * FROM (
+            SELECT id_resposta, data, nota, dias_desde_anterior, intervalo_sm2,
+                   repeticoes_antes, facilidade_antes, erros_antes
+              FROM historico_revisao
+             WHERE dias_desde_anterior >= 1 AND intervalo_sm2 >= 1
+          ORDER BY data DESC, id_resposta DESC
+             LIMIT ?)
+      ORDER BY data, id_resposta
+    """, (esq.MAXIMO_RESPOSTAS,)).fetchall()
+    return [esq.Resposta(dias=int(linha["dias_desde_anterior"]),
+                         intervalo_sm2=int(linha["intervalo_sm2"]),
+                         repeticoes=int(linha["repeticoes_antes"] or 0),
+                         facilidade=float(linha["facilidade_antes"] or FACILIDADE_INICIAL),
+                         erros=int(linha["erros_antes"] or 0), lembrou=int(linha["nota"]) >= 3)
+            for linha in linhas]
+
+
+def _estado_modelo(conn) -> dict:
+    """O ultimo treino gravado ({} se nunca houve ou se esta ilegivel)."""
+    try:
+        estado = json.loads(_ler_config(conn, _CHAVE_MODELO, "") or "{}")
+    except (ValueError, sqlite3.Error):
+        return {}
+    return estado if isinstance(estado, dict) else {}
+
+
+def _modelo_adotado(conn) -> Optional[dict]:
+    estado = _estado_modelo(conn)
+    modelo = estado.get("modelo")
+    if estado.get("adotado") and estado.get("versao") == esq.VERSAO and esq.modelo_valido(modelo):
+        return modelo
+    return None
+
+
+def _precisa_treinar(conn, hoje) -> bool:
+    """Conta barata (um COUNT e uma chave) feita a cada resposta."""
+    try:
+        total = int(conn.execute("SELECT COUNT(*) AS n FROM historico_revisao").fetchone()["n"])
+    except sqlite3.Error:
+        return False
+    if total < esq.MINIMO_RESPOSTAS:
+        return False
+    estado = _estado_modelo(conn)
+    if estado.get("versao") != esq.VERSAO:
+        return True
+    feitas = int(estado.get("linhas") or 0)
+    if total - feitas >= RETREINO_A_CADA:
+        return True
+    return total != feitas and estado.get("treinado_em") != hoje.isoformat()
+
+
+def treinar_modelo(hoje=None) -> esq.Avaliacao:
+    """Treina, valida e grava o resultado (adotado ou nao) na configuracao.
+
+    Sincrona: a interface nunca chama direto -- registrar_resposta dispara em
+    fundo quando ha resposta nova suficiente. Le e grava em transacoes curtas;
+    a conta em si roda fora delas.
+    """
+    hoje = _hoje(hoje)
+    with conexao() as conn:
+        total = int(conn.execute("SELECT COUNT(*) AS n FROM historico_revisao").fetchone()["n"])
+        respostas = _respostas_do_historico(conn)
+    avaliacao = esq.avaliar(respostas)
+    estado = avaliacao.como_dict()
+    estado.update(treinado_em=hoje.isoformat(), linhas=total)
+    with conexao() as conn:
+        _gravar_config(conn, _CHAVE_MODELO, json.dumps(estado, ensure_ascii=False))
+    return avaliacao
+
+
+def _treinar_em_fundo(hoje):
+    if not TREINO_EM_SEGUNDO_PLANO:
+        try:
+            treinar_modelo(hoje)
+        except Exception as erro:
+            print(f"[Revisao] Treino do modelo pessoal: {erro}")
+        return
+    # Um treino por vez: respostas chegando do computador e do celular ao
+    # mesmo tempo nao disparam dois.
+    if not _trava_treino.acquire(blocking=False):
+        return
+
+    def trabalho():
+        try:
+            treinar_modelo(hoje)
+        except Exception as erro:
+            print(f"[Revisao] Treino do modelo pessoal: {erro}")
+        finally:
+            fechar_conexao()            # a conexao e por thread: nao deixar viva
+            _trava_treino.release()
+
+    try:
+        threading.Thread(target=trabalho, name="lumina-modelo-revisao", daemon=True).start()
+    except RuntimeError:
+        _trava_treino.release()
+
+
+@dataclass
+class SituacaoAgendamento:
+    personalizado: bool = False
+    respostas: int = 0        # revisoes espacadas no historico
+    faltam: int = 0           # para o primeiro teste do modelo (0 = ja da)
+    texto: str = ""           # frase curta para a interface ('' = nada a mostrar)
+
+
+def situacao_agendamento() -> SituacaoAgendamento:
+    """Em linguagem simples: os intervalos estao ajustados a pessoa ou nao."""
+    with conexao() as conn:
+        uteis = int(conn.execute(
+            "SELECT COUNT(*) AS n FROM historico_revisao "
+            "WHERE dias_desde_anterior >= 1 AND intervalo_sm2 >= 1").fetchone()["n"])
+        estado = _estado_modelo(conn)
+        adotado = _modelo_adotado(conn) is not None
+    situacao = SituacaoAgendamento(personalizado=adotado, respostas=uteis)
+    if adotado:
+        n = int(estado.get("respostas") or uteis)
+        situacao.texto = f"Intervalos ajustados ao seu histórico ({plural(n, 'resposta')})."
+    elif uteis == 0:
+        situacao.texto = ""
+    elif uteis < esq.MINIMO_RESPOSTAS:
+        situacao.faltam = esq.MINIMO_RESPOSTAS - uteis
+        situacao.texto = (f"Intervalos padrão (SM-2) por enquanto: com mais "
+                          f"{plural(situacao.faltam, 'revisão', 'revisões')} de cartões já vistos, "
+                          "o Lumina passa a testar intervalos ajustados à sua memória.")
+    elif estado.get("codigo") == "poucos_erros":
+        situacao.texto = ("Intervalos padrão (SM-2): você quase não erra, e sem erros ainda "
+                          "não dá para medir como você esquece.")
+    elif estado:
+        situacao.texto = ("Intervalos padrão (SM-2): no seu histórico eles ainda acertam "
+                          "tanto quanto um ajuste pessoal. O Lumina confere de novo "
+                          "enquanto você revisa.")
+    else:
+        situacao.texto = ("Intervalos padrão (SM-2). O Lumina está conferindo se um "
+                          "ajuste ao seu histórico acerta mais.")
+    return situacao
 
 
 # ============================================================ sincronizacao
@@ -418,6 +662,7 @@ class Estatisticas:
     cartoes_pendentes: int = 0
     meta_minutos: int = 0                   # meta diaria (0 = sem meta)
     segundos_hoje: int = 0
+    agendamento: Optional[SituacaoAgendamento] = None   # SM-2 ou ajustado a pessoa
 
 
 def _conta(segundos, paginas) -> bool:
@@ -477,6 +722,10 @@ def estatisticas(dias: int = 30, hoje=None) -> Estatisticas:
         resultado.meta_minutos = meta_diaria()
     except sqlite3.Error:
         resultado.meta_minutos = 0
+    try:
+        resultado.agendamento = situacao_agendamento()
+    except sqlite3.Error:
+        resultado.agendamento = None
     resultado.segundos_hoje = mapa.get(hoje.isoformat(), (0, 0))[0]
     for i in range(dias):
         data = (inicio + _dt.timedelta(days=i)).isoformat()

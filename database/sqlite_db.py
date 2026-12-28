@@ -175,7 +175,31 @@ _ESQUEMA = [
         PRIMARY KEY (data, id_livro)
     )
     """,
+    # Historico das respostas da revisao: uma linha por resposta (computador
+    # ou celular), com o estado do cartao ANTES dela. O cartao so guarda o
+    # estado atual; sem o historico nao ha como medir quando ESTA pessoa
+    # esquece (services/modelo_esquecimento.py). So numeros, nenhum texto do
+    # cartao. Sem FOREIGN KEY de proposito, como no diario de leitura: apagar
+    # um cartao nao apaga o que ele ensinou sobre a memoria da pessoa.
+    """
+    CREATE TABLE IF NOT EXISTS historico_revisao (
+        id_resposta         INTEGER PRIMARY KEY AUTOINCREMENT,
+        id_cartao           INTEGER NOT NULL,
+        data                TEXT NOT NULL,
+        nota                INTEGER NOT NULL,
+        dias_desde_anterior INTEGER,
+        intervalo_agendado  INTEGER,
+        intervalo_sm2       INTEGER,
+        repeticoes_antes    INTEGER,
+        facilidade_antes    REAL,
+        erros_antes         INTEGER DEFAULT 0,
+        intervalo_novo      INTEGER,
+        agendamento         TEXT DEFAULT 'sm2',
+        criado_em           TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_cartoes_proxima ON cartoes_revisao (proxima_revisao)",
+    "CREATE INDEX IF NOT EXISTS idx_historico_cartao ON historico_revisao (id_cartao)",
     "CREATE INDEX IF NOT EXISTS idx_grifos_pagina ON grifos (id_livro, pagina)",
     "CREATE INDEX IF NOT EXISTS idx_anotacoes_livro ON anotacoes (id_livro)",
     "CREATE INDEX IF NOT EXISTS idx_favoritos_livro ON favoritos (id_livro)",

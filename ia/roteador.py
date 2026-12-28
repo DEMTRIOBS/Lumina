@@ -53,8 +53,18 @@ from dataclasses import dataclass, field
 # serve o admin do Django", coberto pelo livro, ficou em 0,60 e nunca chegava
 # a ser redigido. Com o verificador de saida funcionando, vale ser um pouco
 # mais permissivo aqui -- ele e a segunda barreira.
+#
+# Recalibrado em 2026-12 com tools/avaliar_assistente.py (10 livros, ~850
+# perguntas com resposta conhecida, metodo dos Capitulos 2 e 3 do "Maos a
+# Obra: Aprendizado de Maquina"): nenhuma pergunta de FORA do livro chega a
+# 0,70 -- o limiar de redacao fica. O de trechos desceu de 0,45 para 0,40:
+# pergunta escrita com palavras de leitor tem nota baixa mesmo com o trecho
+# certo achado, e em 0,45 era recusada; em 0,40 os trechos aparecem para mais
+# dessas perguntas, enquanto as de fora que mostram trechos (texto do livro,
+# rotulado, sem IA) sobem so de 1,9% para 3,9%. Abaixo de 0,40 o custo cresce
+# rapido (7% em 0,35; 16% em 0,25).
 LIMIAR_REDIGIR = 0.70
-LIMIAR_TRECHOS = 0.45
+LIMIAR_TRECHOS = 0.40
 
 # Quantos blocos vao para o modelo. Poucos demais e ele nao tem o que dizer;
 # muitos e ele se perde e a resposta demora -- em CPU cada bloco extra custa.

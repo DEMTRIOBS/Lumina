@@ -9,7 +9,7 @@ import os
 from core.paths import migrar_dados_locais, user_path
 
 APP_NOME = "Lumina"
-APP_VERSAO = "2.9.2"
+APP_VERSAO = "2.10"
 
 # ---------------------------------------------------------------- ARMAZENAMENTO
 migrar_dados_locais(
@@ -645,7 +645,9 @@ ALTURA_MINIMA = 420
 # Abaixo desta largura (px fisicos) o titulo sai da barra para dar lugar as acoes.
 LIMIAR_COMPACTO = 720
 
-# Estimativa de ritmo de leitura para o tempo restante.
+# Estimativa de ritmo de leitura para o tempo restante. E so o ponto de
+# partida: com leitura medida no diario, vale o ritmo da propria pessoa
+# (services/ritmo_leitura.py), que parte daqui e caminha para os dados dela.
 PALAVRAS_POR_MINUTO = 220
 
 if not os.path.exists(PASTA_CAPAS):

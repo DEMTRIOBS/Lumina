@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.10 — 2026-12-28
+
+### Assistente de estudo
+Melhorias medidas com um conjunto de perguntas de resposta conhecida (método
+dos capítulos 2 e 3 do "Mãos à Obra: Aprendizado de Máquina", de Géron): 10
+livros e cerca de 850 perguntas.
+- **Trecho certo em primeiro lugar com mais frequência** (de 57% para 69%):
+  as páginas do sumário e do índice remissivo, que citam todos os títulos,
+  não passam mais na frente da explicação. Uma linha do sumário também não é
+  mais tomada como "definição" de um conceito.
+- **Outras formas da palavra contam:** "agrupar" acha "agrupando" e
+  "agrupamento", valendo um pouco menos que a palavra exata. Perguntas
+  escritas com as próprias palavras do leitor são recusadas menos vezes.
+- **Guardião recalibrado pela curva precisão × revocação:** com nota a partir
+  de 0,40 (antes 0,45) o assistente mostra os trechos do livro em vez de dizer
+  "não encontrei"; nenhuma pergunta de fora do livro chega à nota em que a IA
+  redige.
+- **Revisão que aprende com você:** cada resposta de cartão (no computador
+  ou no celular) passa a ser guardada. Com 150 revisões espaçadas, uma
+  regressão logística treinada no seu histórico prevê a chance de você
+  lembrar e marca a próxima revisão quando ela cair a 90%. Ela só é usada se,
+  nas suas respostas mais recentes (guardadas para conferir), acertar melhor
+  que o SM-2; o intervalo fica entre metade e o dobro do SM-2. Até lá tudo
+  continua igual, e as Estatísticas dizem quantas revisões faltam.
+- **Tempo de leitura no seu ritmo:** "~N min restantes" e "capítulo: ~N min"
+  usam a sua velocidade medida, neste livro e nos outros; sem leitura
+  registrada, continuam os 220 palavras por minuto de antes. Dias de livro
+  aberto parado ou com valores absurdos são descartados.
+- Um cartão acertado dezenas de vezes seguidas não trava mais a revisão (o
+  intervalo tem teto de 100 anos).
+- **Ferramenta de medição:** `tools/avaliar_assistente.py` mede acertos,
+  recusas e a curva em qualquer livro (estante só para leitura) e compara duas
+  versões; `tools/perguntas_assistente.json` guarda perguntas escritas com
+  palavras de leitor para três livros.
+
 ## 2.9.2 — 2026-12-28
 
 ### Ler no celular

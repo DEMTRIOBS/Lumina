@@ -3,8 +3,9 @@
 
 Grifar e o primeiro passo; lembrar e o que importa. Cada grifo vira um cartao
 (frente: o trecho grifado; verso: a nota da pagina, se houver) e volta no dia
-certo pelo algoritmo SM-2 -- o mesmo do Anki. A aba de estatisticas mostra o
-habito: dias seguidos, minutos por dia e o ritmo de leitura.
+certo pelo algoritmo SM-2 -- o mesmo do Anki --, ou, com historico suficiente,
+pelos intervalos ajustados a memoria da pessoa. A aba de estatisticas mostra
+o habito: dias seguidos, minutos por dia e o ritmo de leitura.
 
 A logica mora em `services/revisao.py`; aqui so ha a interface.
 """
@@ -235,6 +236,13 @@ class JanelaRevisao(C.Janela):
                      + " revisão.",
                      10, "normal", "texto_suave").pack(fill="x", padx=ESP["sm"],
                                                          pady=(ESP["sm"], 0))
+        # Discreto, em uma frase: se os intervalos ja seguem a memoria da
+        # pessoa (modelo treinado no historico dela) ou ainda o SM-2 padrao.
+        agendamento = getattr(est, "agendamento", None)
+        if agendamento is not None and agendamento.texto:
+            C.rotulo(aba, agendamento.texto, 10, "normal", "texto_suave", wraplength=480,
+                     justify="left").pack(fill="x", padx=ESP["sm"],
+                                          pady=(2 if est.cartoes_pendentes else ESP["sm"], 0))
         if est.por_livro:
             C.rotulo(aba, "Por livro", 11, "bold").pack(fill="x", padx=ESP["sm"],
                                                         pady=(ESP["md"], 2))

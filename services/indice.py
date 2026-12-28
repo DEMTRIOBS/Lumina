@@ -49,7 +49,9 @@ _CORTE_DURO = 900
 # 6: o motor passou a reconhecer capitulos do tamanho do texto e a costurar o
 # paragrafo partido pela pagina; o indice antigo tinha o texto e os capitulos
 # de antes (num livro convertido, todo resultado caia em "Comecar").
-_VERSAO_INDICE = 6
+# 7: trechos do sumario e do indice remissivo marcados (tipo "sumario") e
+# rebaixados na busca.
+_VERSAO_INDICE = 7
 
 _RE_ESPACOS = re.compile(r"\s+")
 _RE_PARAGRAFO = re.compile(r"\n\s*\n")
@@ -268,7 +270,54 @@ def _partir_em_blocos(texto):
     return [b for b in blocos if len(b) >= 40]
 
 
+# Pontilhado do sumario ("Treinando Modelos..........109", ". . . . 23").
+_RE_PONTILHADO = re.compile(r"(?:\.\s?){5,}|(?:…\s?){3,}")
+# Sumario sem numero de pagina (EPUB): "Capitulo 6 ... Capitulo 7 ..." ou
+# "1.1 Converse com seu navegador 1.2 Criando seu proprio arquivo".
+_RE_ROTULO_DE_CAPITULO = re.compile(r"\bcap[ií]tulo\s+(\d{1,3})\b", re.IGNORECASE)
+_RE_NUMERO_DE_SECAO = re.compile(r"(?<![\w.,])(\d{1,2})\.(\d{1,2})(?![\w.,])")
+# Numero de pagina solto no meio das palavras ("Matriz de Confusao 88").
+_RE_NUMERO_SOLTO = re.compile(r"(?<![\w.,/-])\d{1,4}(?![\w./%-])")
+
+
+def _eh_sumario_ou_indice(texto):
+    """O bloco e um pedaco do sumario ou do indice remissivo?
+
+    Eles citam TODOS os titulos e termos do livro, e por isso ganhavam de
+    quase qualquer pergunta: medido com tools/avaliar_assistente.py, a pagina
+    do sumario era o 1o trecho em boa parte das buscas, ocupando uma das tres
+    vagas que vao para a IA com uma lista de titulos. Prova, uma das duas:
+      * o pontilhado que liga titulo e pagina, duas vezes ou mais;
+      * um numero de pagina a cada poucas palavras (seis ou mais numeros
+        soltos, um para cada oito palavras) e CRESCENDO, como paginas: "Matriz
+        de Confusao 88 Precisao e Revocacao 90". Paragrafo de estatisticas
+        tambem tem muitos numeros ("em 2019, 45 alunos... 12 passaram"), mas
+        em qualquer ordem.
+    """
+    if len(_RE_PONTILHADO.findall(texto)) >= 2:
+        return True
+    # Sumario sem pagina: tres "Capitulo N" crescentes no mesmo trecho, ou
+    # quatro numeros de secao em ordem ("1.1 ... 1.2 ... 1.3 ..."). Prosa
+    # cita um ou dois capitulos ("veja o Capitulo 3"), nao uma fila deles.
+    capitulos = [int(n) for n in _RE_ROTULO_DE_CAPITULO.findall(texto)]
+    if len(capitulos) >= 3 and all(b > a for a, b in zip(capitulos, capitulos[1:])):
+        return True
+    secoes = [(int(a), int(b)) for a, b in _RE_NUMERO_DE_SECAO.findall(texto)]
+    if len(secoes) >= 4 and sum(1 for a, b in zip(secoes, secoes[1:]) if b > a) >= (len(secoes) - 1) * 0.75:
+        return True
+    palavras = len(texto.split())
+    numeros = [int(n) for n in _RE_NUMERO_SOLTO.findall(texto)]
+    if len(numeros) < 6 or len(numeros) * 8 < palavras:
+        return False
+    subindo = sum(1 for a, b in zip(numeros, numeros[1:]) if b > a)
+    return subindo >= (len(numeros) - 1) * 0.55
+
+
 def _tipo_do_bloco(texto):
+    # O sumario vem antes do codigo: "Capitulo 1 ■ Por que aprender SQL?
+    # O que e SQL..." tinha marcas bastantes para passar por codigo.
+    if _eh_sumario_ou_indice(texto):
+        return "sumario"
     marcas = len(_RE_CODIGO.findall(texto))
     # Proporcional ao tamanho: 3 marcas em 300 caracteres e codigo, em 700 e
     # um paragrafo que cita nomes de funcao.
@@ -291,6 +340,43 @@ def _conceitos_do_bloco(texto, limite=8):
         if len(vistos) >= limite:
             break
     return vistos
+
+
+# Terminacoes do portugues que mudam a forma, nao o assunto: "agrupar",
+# "agrupando" e "agrupamento" sao a mesma ideia. Da mais longa para a mais curta.
+_SUFIXOS = ("amentos", "imentos", "amento", "imento", "mente", "acoes", "icoes", "acao",
+            "icao", "ancias", "encias", "ancia", "encia", "adoras", "adores", "adora",
+            "ador", "aveis", "iveis", "avel", "ivel", "ando", "endo", "indo", "ados", "adas",
+            "idos", "idas", "ado", "ada", "ido", "ida", "aram", "eram", "iram", "avam", "ava",
+            "ar", "er", "ir", "ou")
+
+
+def _radical(normal):
+    """Radical da palavra comum ("repetidas", "repetir" -> "repet").
+
+    Medido com tools/avaliar_assistente.py: so com a palavra inteira, a
+    pergunta do leitor ("como filtrar os grupos depois de agrupar?") nao
+    casava com o texto do livro ("...agrupando registros") e o Guardiao
+    recusava. Termo tecnico com numero ou sublinhado fica como esta.
+    """
+    if len(normal) <= 4 or any(c.isdigit() or c == "_" for c in normal):
+        return normal
+    p = normal
+    if p.endswith(("oes", "aes")):
+        p = p[:-3] + "ao"
+    elif p.endswith("ais"):
+        p = p[:-2] + "l"
+    elif p.endswith("eis") and len(p) > 5:
+        p = p[:-3] + "el"
+    elif p.endswith("s") and not p.endswith(("ss", "us", "is")):
+        p = p[:-1]
+    for sufixo in _SUFIXOS:
+        if p.endswith(sufixo) and len(p) - len(sufixo) >= 3:
+            p = p[:-len(sufixo)]
+            break
+    if len(p) > 4 and p[-1] in "aeo":
+        p = p[:-1]
+    return p
 
 
 def _termos(texto):
@@ -486,13 +572,15 @@ class IndiceLivro:
         novos = 0
         for corpo in _partir_em_blocos(texto):
             conceitos = _conceitos_do_bloco(corpo)
+            tipo = _tipo_do_bloco(corpo)
             bloco = BlocoIndice(
                 id=len(self.blocos), texto=corpo, pagina=numero,
-                capitulo=capitulo, tipo=_tipo_do_bloco(corpo),
+                capitulo=capitulo, tipo=tipo,
                 conceitos=conceitos,
                 dificuldade=_dificuldade(corpo),
                 segundos=_segundos_de_leitura(corpo),
-                define=_define_o_que(corpo, conceitos))
+                # Sumario nao define nada: so lista titulos.
+                define=[] if tipo == "sumario" else _define_o_que(corpo, conceitos))
             self.blocos.append(bloco)
 
             # Sinais por token, para classificar a especie depois. Tem que ser
@@ -524,7 +612,11 @@ class IndiceLivro:
                 todas = baixo.count(nome.lower())
                 sinais["maiusculo"] = sinais.get("maiusculo", 0) + exatas
                 sinais["minusculo"] = sinais.get("minusculo", 0) + max(0, todas - exatas)
-                if any(nome.lower() in d.lower() for d in bloco.define):
+                # Linha do sumario ("Learning e Florestas Aleatorias 185")
+                # casava com o padrao de definicao: o conceito ficava
+                # "definido" na pagina do sumario.
+                if (bloco.tipo != "sumario"
+                        and any(nome.lower() in d.lower() for d in bloco.define)):
                     sinais["definido"] += 1
                     if not sinais.get("definicao"):
                         sinais["definicao"] = corpo[:280]
@@ -714,35 +806,44 @@ class IndiceLivro:
 
         total_blocos = len(self.blocos)
         idf_maximo = _log(total_blocos / 1.0) or 1.0
+        # Cada termo da pergunta casa com a palavra exata (peso cheio) e com
+        # as outras formas dela que o livro usa ("agrupar" -> "agrupando",
+        # "agrupamento"), valendo um pouco menos: a palavra exata continua
+        # na frente, e a pergunta escrita com outra forma deixa de ser
+        # recusada. Medido com tools/avaliar_assistente.py.
+        familias = {termo: self._variantes(termo) for termo in distintos}
 
         # Peso informativo de cada termo da pergunta. Ausente do livro = peso
         # cheio, para pesar contra a confianca em vez de ser ignorado.
         pesos = {}
         for termo in distintos:
-            ocorrencias = self.invertido.get(termo)
-            if not ocorrencias:
+            blocos_com = set()
+            for variante, _fator in familias[termo]:
+                blocos_com.update(self.invertido.get(variante) or ())
+            if not blocos_com:
                 pesos[termo] = idf_maximo
                 continue
             # Piso pequeno e positivo: com log(N/(1+df)) puro, um termo presente
             # em (quase) todos os blocos pesava ZERO -- num livro curto, ou
             # quando o assunto aparece em todo trecho, a pergunta caia em
             # "nao encontrei" mesmo com a resposta ali.
-            pesos[termo] = max(0.1, _log(total_blocos / (1 + len(ocorrencias))))
+            pesos[termo] = max(0.1, _log(total_blocos / (1 + len(blocos_com))))
         peso_total = sum(pesos.values()) or 1.0
 
         pontos = {}
         cobertos = {}
         for termo in distintos:
-            ocorrencias = self.invertido.get(termo)
-            if not ocorrencias or pesos[termo] <= 0:
+            if pesos[termo] <= 0:
                 continue
-            for id_bloco, vezes in ocorrencias.items():
-                tamanho = max(1, len(self.blocos[id_bloco].texto))
-                # Frequencia normalizada pelo tamanho: um bloco curto que cita
-                # o termo duas vezes fala mais dele que um longo com duas.
-                tf = vezes / (tamanho / 500.0)
-                pontos[id_bloco] = pontos.get(id_bloco, 0.0) + tf * pesos[termo]
-                cobertos.setdefault(id_bloco, set()).add(termo)
+            for variante, fator in familias[termo]:
+                for id_bloco, vezes in (self.invertido.get(variante) or {}).items():
+                    tamanho = max(1, len(self.blocos[id_bloco].texto))
+                    # Frequencia normalizada pelo tamanho: um bloco curto que
+                    # cita o termo duas vezes fala mais dele que um longo com duas.
+                    tf = vezes / (tamanho / 500.0)
+                    pontos[id_bloco] = pontos.get(id_bloco, 0.0) + tf * pesos[termo] * fator
+                    cobertura_do_termo = cobertos.setdefault(id_bloco, {})
+                    cobertura_do_termo[termo] = max(cobertura_do_termo.get(termo, 0.0), fator)
 
         if not pontos:
             return []
@@ -750,7 +851,7 @@ class IndiceLivro:
         resultados = []
         for id_bloco, bruto in pontos.items():
             bloco = self.blocos[id_bloco]
-            cobertura = sum(pesos[t] for t in cobertos[id_bloco]) / peso_total
+            cobertura = sum(pesos[t] * f for t, f in cobertos[id_bloco].items()) / peso_total
             # 3.0 e a densidade de um bloco que trata mesmo do assunto, medida
             # nos livros da estante. Acima disso nao aumenta a certeza.
             densidade = min(1.0, bruto / (3.0 * peso_total)) if peso_total else 0.0
@@ -766,10 +867,43 @@ class IndiceLivro:
             # cheio de nomes do projeto de exemplo do autor pontua menos que
             # um sobre o assunto, mesmo casando os mesmos termos.
             confianca *= self._peso_dos_conceitos(bloco)
+            # Reranker 3: sumario e indice remissivo dizem ONDE o assunto
+            # esta, nao o que ele e. Continuam achaveis (pergunta que so casa
+            # com eles ainda os traz), mas nao passam na frente da explicacao.
+            if bloco.tipo == "sumario":
+                confianca *= 0.4
             resultados.append((bloco, round(min(1.0, confianca), 4)))
 
         resultados.sort(key=lambda item: item[1], reverse=True)
         return resultados[:quantos]
+
+    # Quanto vale casar so com outra forma da palavra (e nao com ela mesma).
+    _PESO_DA_VARIANTE = 0.7
+
+    def _variantes(self, termo):
+        """[(termo do livro, fator)]: a palavra exata (1,0), se o livro a usa,
+        e as outras formas com o mesmo radical (0,7)."""
+        familia = self._familias()
+        saida = [(termo, 1.0)] if termo in self.invertido else []
+        for outro in familia.get(_radical(termo), ()):
+            if outro != termo:
+                saida.append((outro, self._PESO_DA_VARIANTE))
+        return saida
+
+    def _familias(self):
+        """{radical: [palavras do livro com esse radical]}, refeito quando o
+        indice cresce (ele e montado aos poucos, a partir da pagina aberta)."""
+        marca = len(self.invertido)
+        guardado = getattr(self, "_cache_familias", None)
+        if guardado is not None and guardado[0] == marca:
+            return guardado[1]
+        familias = {}
+        for termo in self.invertido:
+            if termo.isalpha() and len(termo) > 4:
+                familias.setdefault(_radical(termo), []).append(termo)
+        familias = {r: ts for r, ts in familias.items() if len(ts) > 1}
+        self._cache_familias = (marca, familias)
+        return familias
 
     def _peso_dos_conceitos(self, bloco):
         """Multiplicador de 0,6 a 1,0 pela especie do que o bloco nomeia."""

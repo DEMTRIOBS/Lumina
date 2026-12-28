@@ -1746,7 +1746,9 @@ class ServidorCelular:
 
     # ---------------------------------------------------------------- revisao
     # Os cartoes sao os do computador (services/revisao.py): a fila, a ordem e
-    # o agendamento (SM-2) saem das mesmas funcoes que a janela "Revisao" usa.
+    # o agendamento (SM-2, ou o ajustado ao historico da pessoa) saem das
+    # mesmas funcoes que a janela "Revisao" usa -- inclusive o historico de
+    # respostas, gravado por registrar_resposta.
     @staticmethod
     def _cartoes_pendentes():
         """Quantos cartoes vencem hoje, ja contando os grifos novos (que viram
@@ -1797,5 +1799,8 @@ class ServidorCelular:
                 self.ao_mudar_revisao(pendentes)
             except Exception:
                 pass
+        # dias_agendados, nao intervalo_dias: com os intervalos ajustados ao
+        # historico da pessoa, o que vale e a data marcada (intervalo_dias
+        # segue o SM-2 puro, que serve de referencia ao ajuste).
         return _json({"ok": True, "cartao": id_cartao, "proxima": cartao.proxima_revisao,
-                      "intervalo": cartao.intervalo_dias, "pendentes": pendentes})
+                      "intervalo": cartao.dias_agendados, "pendentes": pendentes})

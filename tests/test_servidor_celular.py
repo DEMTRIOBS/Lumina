@@ -1226,6 +1226,39 @@ class RevisaoTestes(unittest.TestCase):
         cartao = revisao.obter_cartao(id_cartao)
         self.assertTrue(cartao.novo)
         self.assertEqual(avisos, [])
+        # Resposta recusada nao entra no historico de respostas.
+        with sqlite_db.conexao() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM historico_revisao "
+                                          "WHERE id_cartao = ?", (id_cartao,)).fetchone()[0], 0)
+
+    def test_resposta_do_celular_entra_no_historico(self):
+        """O historico que treina o agendamento pessoal recebe as respostas
+        do celular pelo mesmo caminho das do computador, com o estado do
+        cartao ANTES da resposta."""
+        import datetime
+        from services import revisao
+        id_cartao = revisao.criar_cartao_livre("Pergunta do celular?", "Resposta.")
+        ontem = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+        with sqlite_db.conexao() as conn:
+            # Revisado ontem (acerto na 1a vez): hoje e a 2a revisao.
+            conn.execute("UPDATE cartoes_revisao SET facilidade = 2.6, intervalo_dias = 1, "
+                         "repeticoes = 1, ultima_revisao = ?, proxima_revisao = ? "
+                         "WHERE id_cartao = ?", (ontem, datetime.date.today().isoformat(),
+                                                 id_cartao))
+        status, dados = self._responder({"cartao": id_cartao, "nota": 4})
+        self.assertEqual(status, 200)
+        self.assertEqual(dados["intervalo"], 6)                # SM-2: 1 -> 6 dias
+        with sqlite_db.conexao() as conn:
+            linhas = conn.execute("SELECT * FROM historico_revisao WHERE id_cartao = ?",
+                                  (id_cartao,)).fetchall()
+        self.assertEqual(len(linhas), 1)
+        linha = linhas[0]
+        self.assertEqual((linha["data"], linha["nota"], linha["dias_desde_anterior"],
+                          linha["intervalo_agendado"], linha["intervalo_sm2"],
+                          linha["repeticoes_antes"], linha["erros_antes"],
+                          linha["intervalo_novo"], linha["agendamento"]),
+                         (datetime.date.today().isoformat(), 4, 1, 1, 1, 1, 0, 6, "sm2"))
+        self.assertAlmostEqual(linha["facilidade_antes"], 2.6)
 
 
 class EncerramentoTestes(unittest.TestCase):
