@@ -89,7 +89,8 @@ Biblioteca, grifos e notas ficam em `%APPDATA%\Lumina` nas duas versões, e
 desinstalar não apaga esses dados.
 
 **Atualizações:** uma vez por dia o Lumina consulta a página de Releases (uma
-requisição anônima ao GitHub, sem enviar dado nenhum) e, havendo versão nova,
+requisição anônima ao GitHub, sem enviar dado nenhum), também quando fica
+aberto por vários dias seguidos, e, havendo versão nova,
 mostra um aviso com **Atualizar**. Ele baixa o arquivo certo para a sua cópia,
 fecha, troca e reabre sozinho. Dá para desligar ou procurar na hora em
 *Configurações → Sobre*.
@@ -192,7 +193,18 @@ correções que só se percebem quando faltam:
   não entram na leitura;
 - **diagrama vetorial** (fluxograma, gráfico, esquema) volta inteiro. Antes o
   desenho era ignorado e só os rótulos internos sobravam, espalhados como
-  palavras soltas no meio da prosa.
+  palavras soltas no meio da prosa;
+- **gráfico com os nomes escritos por cima** (eixos, países, caixas de um
+  fluxograma) entra com os nomes, numa figura só, em vez de deixar "PIB per
+  capita" solto antes da legenda;
+- **equação em destaque** entra como recorte da página, exatamente como
+  impressa — também a composta na fonte do texto (livros feitos no InDesign
+  ou no Word), reconhecida pela forma: letras gregas, sinais, índices e
+  expoentes. A legenda "Equação 4-1." continua sendo texto;
+- **livro escaneado com texto escondido** (a página é uma foto e o OCR do
+  arquivo fica por baixo): programas, tabelas e telas entram como recorte da
+  página, do jeito que foram impressos, com o fundo do papel limpo. O texto
+  escondido continua valendo para a busca e a leitura em voz alta.
 
 A legenda encostada na figura ganha estilo próprio, e a altura da imagem é
 limitada para ela não empurrar o texto para fora da tela — um clique abre em

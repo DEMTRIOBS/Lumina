@@ -40,6 +40,7 @@ Tres problemas aparecem junto com essa mudanca, e os tres sao tratados aqui:
     tracos e rasterizando a regiao, o diagrama volta inteiro e os rotulos param
     de poluir o texto.
 """
+import io
 import re
 import statistics
 from collections import Counter
@@ -49,6 +50,7 @@ from typing import List, Optional
 import fitz
 
 import services.realce as realce
+from core.texto import consertar_codificacao
 
 # ------------------------------------------------------------------ CONSTANTES
 
@@ -553,6 +555,8 @@ def _imagens_da_pagina(pagina, com_digest=True) -> list:
     for info in informacoes:
         caixa = info.get("bbox")
         if caixa:
+            if pagina.rotation:
+                caixa = fitz.Rect(caixa) * pagina.rotation_matrix
             digest = info.get("digest")
             saida.append({"bbox": tuple(float(v) for v in caixa),
                           "width": int(info.get("width") or 0),
@@ -988,8 +992,58 @@ def _recorte(pagina):
     return None
 
 
+def _girada(objeto, matriz):
+    """Ponto, retangulo ou quadrilatero do MuPDF levado para a pagina girada."""
+    if isinstance(objeto, (fitz.Point, fitz.Rect, fitz.Quad)):
+        return objeto * matriz
+    return objeto
+
+
+def _endireitar(dados, pagina):
+    """Pagina com rotacao (/Rotate 90, 180, 270): o MuPDF entrega o texto nas
+    coordenadas da pagina SEM a rotacao, mas a desenha (e recorta) girada.
+    Num livro escaneado com seis paginas de ponta-cabeca, o texto delas saia
+    de tras para a frente -- a ultima linha da folha primeiro -- e cada
+    recorte pegava o lado oposto da pagina. Tudo passa para a pagina como
+    ela e vista."""
+    if not pagina.rotation:
+        return dados
+    matriz = pagina.rotation_matrix
+    giro = fitz.Matrix(matriz.a, matriz.b, matriz.c, matriz.d, 0, 0)
+    for bloco in dados.get("blocks", []):
+        if bloco.get("bbox"):
+            bloco["bbox"] = tuple(fitz.Rect(bloco["bbox"]) * matriz)
+        for linha in bloco.get("lines", []):
+            if linha.get("bbox"):
+                linha["bbox"] = tuple(fitz.Rect(linha["bbox"]) * matriz)
+            if linha.get("dir"):
+                linha["dir"] = tuple(fitz.Point(linha["dir"]) * giro)
+            for span in linha.get("spans", []):
+                if span.get("bbox"):
+                    span["bbox"] = tuple(fitz.Rect(span["bbox"]) * matriz)
+                if span.get("origin"):
+                    span["origin"] = tuple(fitz.Point(span["origin"]) * matriz)
+    dados["width"], dados["height"] = pagina.rect.width, pagina.rect.height
+    return dados
+
+
+def _desenhos_da_pagina(pagina) -> list:
+    """`get_drawings()` na pagina como ela e vista (ver `_endireitar`)."""
+    desenhos = pagina.get_drawings()
+    if not pagina.rotation:
+        return desenhos
+    matriz = pagina.rotation_matrix
+    for desenho in desenhos:
+        if desenho.get("rect") is not None:
+            desenho["rect"] = fitz.Rect(desenho["rect"]) * matriz
+        desenho["items"] = [tuple(_girada(parte, matriz) for parte in item)
+                            for item in desenho.get("items") or []]
+    return desenhos
+
+
 def _consertar(dados, pagina):
-    """Aplica a tabela de ligaduras do EPUB paginado (ver pdf_service)."""
+    """Aplica a tabela de ligaduras do EPUB paginado (ver pdf_service) e poe
+    o texto na pagina como ela e vista (ver `_endireitar`)."""
     try:
         from services.pdf_service import consertar_texto, tabela_de_texto
         tabela = tabela_de_texto(pagina.parent)
@@ -1009,7 +1063,7 @@ def _consertar(dados, pagina):
     # dialogo) ficava sem nenhuma linha para medir.
     if (dados.get("height") or 0) > 1e6 or (dados.get("width") or 0) > 1e6:
         dados["width"], dados["height"] = pagina.rect.width, pagina.rect.height
-    return dados
+    return _endireitar(dados, pagina)
 
 
 def _reatar_linhas_partidas(blocos_texto):
@@ -1224,6 +1278,62 @@ def _reunir_palavras_espalhadas(blocos_texto):
         saida.append(dict(bloco, lines=novas))
         mudou = True
     return saida if mudou else blocos_texto
+
+
+# Caracteres de controle: nenhum texto de livro os usa e, na tela, viram um
+# quadrado. Um livro inteiro abria cada nota de rodape com o BEL (U+0007).
+# Tabulacao e quebra de linha ficam -- e o DEL (U+007F) tambem: ha livro em
+# que ele ocupa o lugar da ligadura "fi" ("in\x7fnito"), e apagar fazia
+# "innito".
+_CONTROLES = str.maketrans({codigo: None for codigo in
+                            [*range(0, 9), 11, 12, *range(14, 32)]})
+
+
+def _limpar_spans(dados):
+    """Primeira passada na pagina, em cada trecho de texto do extrator:
+      * tira os caracteres de controle;
+      * desfaz os acentos estragados por quem fez o arquivo ("Ã§" -> "ç",
+        core/texto.py; texto certo volta igual);
+      * tira o glifo desenhado duas vezes no mesmo lugar -- a bolinha de
+        lista composta em duas fontes, uma por cima da outra, saia "••" e a
+        lista inteira virava um paragrafo so.
+    """
+    for bloco in dados.get("blocks", []):
+        if bloco.get("type") != 0:
+            continue
+        for linha in bloco.get("lines", []):
+            spans = linha.get("spans") or []
+            for span in spans:
+                texto = span.get("text") or ""
+                if texto:
+                    limpo = consertar_codificacao(texto.translate(_CONTROLES))
+                    if limpo != texto:
+                        span["text"] = limpo
+            if len(spans) >= 2:
+                linha["spans"] = _sem_glifo_dobrado(spans)
+
+
+# Sinais de lista: so eles saem quando dobrados. "--", "**" e ".." podem ser
+# texto (opcao de linha de comando, enfase, reticencias).
+_SINAIS_DE_LISTA = set("•‣◦⁃∙·▪●○■□"
+                       "◆◇►▸✓✔➢➤")
+
+
+def _sem_glifo_dobrado(spans):
+    """O mesmo sinal de lista em dois trechos seguidos, encostados (no
+    mesmo lugar ou um colado no outro), e um desenho so: o livro compunha a
+    bolinha em duas fontes e o extrator devolvia "••"."""
+    saida = [spans[0]]
+    for span in spans[1:]:
+        texto = (span.get("text") or "").strip()
+        anterior = saida[-1]
+        if (len(texto) == 1 and texto in _SINAIS_DE_LISTA
+                and texto == (anterior.get("text") or "").strip()):
+            a, b = anterior.get("bbox"), span.get("bbox")
+            if a and b and max(a[0], b[0]) - min(a[2], b[2]) <= 1.5:
+                continue
+        saida.append(span)
+    return saida
 
 
 def _achatar_capitular(dados):
@@ -1698,7 +1808,42 @@ _RE_NUMERO_DE_EQUACAO = re.compile(r"^\(\d{1,3}(?:\.\d{1,3})?[a-z]?\)$")
 _RE_PALAVRA_DE_PROSA = re.compile(r"[^\W\d_]{3,}")
 _RE_SINAL_DE_RELACAO = re.compile("[=<>\u2264\u2265\u2248\u2261\u223c\u221d\u2192\u2190"
                                   "\u21d2\u21d4\u2208\u2282\u2286\u225c\u2260]")
+_RE_NUMERO_DE_PASSO = re.compile(r"^\(?\d{1,2}\s?[.)]\)?$")
+_RE_LEGENDA_DE_EQUACAO = re.compile(
+    r"^\s*(?:equa[cç][aã]o|equation|eq\.)\s*\(?\d+(?:[.\-]\d+)*\)?\s*[:.–—\-]", re.IGNORECASE)
 _RE_LEGENDA_DE_ALGORITMO = re.compile(r"^(?:Algorithm|Algoritmo)\s+\d+\s*[:.]?(?:\s|$)")
+
+
+# Formula composta na fonte do proprio texto (InDesign, Word): sem fonte de
+# formula para denunciar, ela se reconhece pela FORMA de cada trecho.
+# "MinionPro-It6", "Times-Italic", "Arial-ItalicMT" -- e nao "Literata".
+_RE_FONTE_ITALICA = re.compile(r"(?i)italic|oblique|[-_,]it\d*(?:$|[-_,])")
+_SINAIS_DE_CONTA = set("=+<>^|\u2212\u00b7\u00d7\u00f7\u2264\u2265\u2260\u2248")
+
+
+def _sinais_pela_forma(span, maior_da_linha):
+    """(caracteres de formula, prova forte) de um trecho em fonte comum:
+      * indice e expoente: trecho de ate dois caracteres em letra menor que a
+        da linha ("θ" + "0", "x" + "i") -- prova forte;
+      * variavel: uma letra so, em italico ("y", "n") -- prova forte;
+      * letra grega ou operador matematico ("∑", "√") -- prova forte;
+      * sinal de conta do teclado ("=", "+", "<") -- conta, mas sozinho nao
+        prova nada: "</body>" e "7 x 1 = 7" tambem os tem.
+    Codigo nunca conta: "x = 1" em letra de maquina e programa."""
+    if _eh_mono(span):
+        return 0, False
+    texto = (span.get("text") or "").replace(" ", "")
+    if not texto:
+        return 0, False
+    tamanho = span.get("size") or 0
+    if len(texto) <= 2 and maior_da_linha and tamanho <= maior_da_linha * 0.85:
+        return len(texto), True
+    if (len(texto) == 1 and texto.isalpha()
+            and (span.get("flags", 0) & 2 or _RE_FONTE_ITALICA.search(span.get("font") or ""))):
+        return 1, True
+    fortes = sum(1 for ch in texto if _eh_simbolo_matematico(ch))
+    fracos = sum(1 for ch in texto if ch in _SINAIS_DE_CONTA and not _eh_simbolo_matematico(ch))
+    return fortes + fracos, fortes > 0
 
 
 def _caixas_de_formula(blocos_texto, corpo) -> list:
@@ -1725,6 +1870,8 @@ def _caixas_de_formula(blocos_texto, corpo) -> list:
     medidas = {}
     for linha in linhas:
         sinais = prosa = total = 0
+        maior = max(((s.get("size") or 0) for s in linha.get("spans", [])), default=0)
+        forma, forte = 0, False
         for span in linha.get("spans", []):
             texto = span.get("text") or ""
             tamanho = len(texto.replace(" ", ""))
@@ -1733,15 +1880,27 @@ def _caixas_de_formula(blocos_texto, corpo) -> list:
                 sinais += tamanho
             else:
                 prosa += len(_RE_PALAVRA_DE_PROSA.findall(texto))
+                quantos, prova = _sinais_pela_forma(span, maior)
+                forma += quantos
+                forte = forte or prova
+        # Pela forma, so com prova forte, e nunca em linha de programa
+        # ("</body>") nem em item de lista ("• 7 x 1 = 7").
+        texto_linha = _texto_da_linha(linha)
+        if forte and not (_parece_linha_de_codigo(texto_linha) or _RE_MARCADOR.match(texto_linha)):
+            sinais += forma
         medidas[id(linha)] = (sinais, prosa, total)
     de_prosa = [l for l in linhas if medidas[id(l)][1] >= 4]
     if not de_prosa:
         return []
+    # A legenda "Equação 4-1. ..." tem o recuo da propria formula: medido
+    # contra ela, nenhuma equacao do livro parecia recuada.
+    vizinhas = [l for l in de_prosa
+                if not _RE_LEGENDA_DE_EQUACAO.match(_texto_da_linha(l))] or de_prosa
 
     def recuada(linha):
         caixa = linha["bbox"]
         acima = abaixo = None
-        for outra in de_prosa:
+        for outra in vizinhas:
             c = outra["bbox"]
             if min(c[2], caixa[2]) - max(c[0], caixa[0]) <= 0:
                 continue
@@ -1771,6 +1930,9 @@ def _caixas_de_formula(blocos_texto, corpo) -> list:
                 continue
             texto = _texto_da_linha(outra).strip()
             if _RE_NUMERO_DE_EQUACAO.match(texto) or not any(ch.isalpha() for ch in texto):
+                continue
+            # "mB" em cima do somatorio, "x i": nome de variavel, nao frase.
+            if medidas[id(outra)][1] == 0 and len(texto.replace(" ", "")) <= 3:
                 continue
             return False
         return True
@@ -1808,12 +1970,32 @@ def _caixas_de_formula(blocos_texto, corpo) -> list:
                     or (de_formula(linha) and sozinha(linha))
                     # O parentese grande que fecha a formula (")", ")2").
                     or (len(texto) <= 3 and not any(ch.isalpha() for ch in texto)
-                        and c[0] >= caixa[0] and sozinha(linha))):
+                        and c[0] >= caixa[0] and sozinha(linha))
+                    # O numero do passo, a esquerda ("1.", "2."), do algoritmo
+                    # escrito em formulas: sem ele, sobrava "1 ." solto.
+                    or (_RE_NUMERO_DE_PASSO.match(texto) and c[2] <= caixa[0] + 2
+                        and caixa[0] - c[2] <= corpo * 4)
+                    # O limite do somatorio que sobe acima da linha ("mB" em
+                    # cima do ∑): curto, sem palavra e encostado na formula.
+                    or (len(texto.replace(" ", "")) <= 3 and medidas[id(linha)][1] == 0
+                        and _area_comum(c, caixa) > 0)):
                 caixa = (min(caixa[0], c[0]), min(caixa[1], c[1]),
                          max(caixa[2], c[2]), max(caixa[3], c[3]))
         caixa = (caixa[0] - 2, caixa[1] - 2, caixa[2] + 2, caixa[3] + 2)
         if any(_centro_dentro(l["bbox"], caixa) for l in de_prosa):
             continue
+        # A linha de fora colada na formula (a legenda "Equação 4-3." logo
+        # acima) nao entra no recorte: a folga pegava a perna das letras dela.
+        meio = (caixa[1] + caixa[3]) / 2
+        for linha in linhas:
+            c = linha["bbox"]
+            if min(c[2], caixa[2]) - max(c[0], caixa[0]) <= 0 or _centro_dentro(c, caixa):
+                continue
+            centro = (c[1] + c[3]) / 2
+            if centro < meio and c[3] > caixa[1] - 2:
+                caixa = (caixa[0], min(c[3] + 2.5, meio), caixa[2], caixa[3])
+            elif centro > meio and c[1] < caixa[3] + 2:
+                caixa = (caixa[0], caixa[1], caixa[2], max(c[1] - 2.5, meio))
         caixas.append(caixa)
     return caixas
 
@@ -1862,6 +2044,56 @@ def _sem_o_texto_das_tabelas(blocos_texto, tabelas) -> list:
             novo["bbox"] = (min(l["bbox"][0] for l in linhas), min(l["bbox"][1] for l in linhas),
                             max(l["bbox"][2] for l in linhas), max(l["bbox"][3] for l in linhas))
             saida.append(novo)
+    return saida
+
+
+def _limpar_papel(pix):
+    """PNG do recorte em cinza de uma pagina ESCANEADA com o papel branco.
+
+    A interface usa o recorte como mascara (o escuro vira a cor do texto do
+    tema). No escaneado o papel nao e branco puro e o verso da folha aparece
+    por transparencia: no tema escuro, o codigo vinha sobre um veu com o
+    texto da outra pagina por tras. O tom do papel (o mais comum no recorte)
+    e o que for mais claro que ele viram branco; a tinta fica mais firme.
+    """
+    try:
+        from PIL import Image
+        imagem = Image.frombytes("L", (pix.width, pix.height), bytes(pix.samples),
+                                 "raw", "L", pix.stride)
+        contagem = imagem.histogram()
+        total, acumulado, preto, papel = sum(contagem), 0, None, None
+        for valor, quantos in enumerate(contagem):
+            acumulado += quantos
+            if preto is None and acumulado >= total * 0.02:
+                preto = valor
+            if papel is None and acumulado >= total * 0.5:
+                papel = valor
+                break
+        branco = max(papel - 18, 120)
+        preto = min(preto, branco - 60)
+        if branco <= preto:
+            return None
+        escala = 255.0 / (branco - preto)
+        tabela = [0 if v <= preto else 255 if v >= branco else int((v - preto) * escala)
+                  for v in range(256)]
+        saida = io.BytesIO()
+        imagem.point(tabela).save(saida, "PNG")
+        return saida.getvalue()
+    except Exception:
+        return None
+
+
+def _sem_as_linhas(blocos_texto, fora) -> list:
+    """Tira dos blocos as linhas cujo id esta em `fora`."""
+    saida = []
+    for bloco in blocos_texto:
+        linhas = [l for l in bloco.get("lines", []) if id(l) not in fora]
+        if len(linhas) == len(bloco.get("lines", [])):
+            saida.append(bloco)
+        elif linhas:
+            saida.append(dict(bloco, lines=linhas, bbox=(
+                min(l["bbox"][0] for l in linhas), min(l["bbox"][1] for l in linhas),
+                max(l["bbox"][2] for l in linhas), max(l["bbox"][3] for l in linhas))))
     return saida
 
 
@@ -2210,6 +2442,140 @@ def _tabelas_do_ocr(blocos, coluna, corpo):
     return saida
 
 
+# Prompt do console como o OCR o entrega: ">>>" vira "»>", ">»" ou "»".
+_RE_PROMPT_DO_OCR = re.compile(r"^\s*(?:>>>|»>|>»|»|>>\s)")
+_RE_COMENTARIO_DO_OCR = re.compile(r"^\s*#\s?\S")
+
+
+# Comeco de linha de programa: chamada ("print(", "cursor.execute("),
+# atribuicao ("saldo= float(") ou palavra reservada ("with open(...)").
+_RE_COMECO_DE_CODIGO = re.compile(
+    r"^\s*(?:[\w.\[\]]+(?:\(|\s?(?:=(?!=)|\+=|-=|\*=|/=))|\w+\s\.\w[\w.]*\("
+    r"|(?:with|for|while|if|elif|else|def|class|return|import|from|try|except|raise"
+    r"|lambda|yield|assert|global|create|insert|select|update|delete)\b)")
+_SINAIS_DE_CODIGO = frozenset("()[]{}=_#<>\"'")
+_RE_PONTO_DO_OCR = re.compile(r"(?<=[a-z])\.(?=[a-z])")
+
+
+def _comeca_como_codigo(texto) -> bool:
+    # O OCR deste tipo de livro le o "i" do codigo como "i." ("i.f",
+    # "pri.nt", "i.nput"): o ponto entre letras sai antes de comparar.
+    return bool(_RE_COMECO_DE_CODIGO.match(texto)
+                or _RE_COMECO_DE_CODIGO.match(_RE_PONTO_DO_OCR.sub("", texto)))
+
+
+def _densidade_de_programa(texto) -> float:
+    """Sinais de programa por caractere. Parentese conta meio: a frase em
+    portugues tambem os usa ("not (nao), and (e), or (ou)")."""
+    sem_espaco = [c for c in texto if not c.isspace()]
+    if not sem_espaco:
+        return 0.0
+    pontos = sum(0.5 if c in "()" else 1.0 for c in sem_espaco if c in _SINAIS_DE_CODIGO)
+    return pontos / len(sem_espaco)
+
+
+def _cara_de_codigo(texto) -> bool:
+    """Linha longa de programa que, pelas letras, passaria por prosa:
+    'pri.nt(f"Valor invalido, favor digitar entre {inicio} e {fim}")'.
+    Precisa do comeco de codigo E de sinais de programa espalhados nela --
+    "Python (a linguagem)" no comeco de uma frase nao basta."""
+    sem_espaco = [c for c in texto if not c.isspace()]
+    if not sem_espaco:
+        return False
+    densidade = sum(c in _SINAIS_DE_CODIGO for c in sem_espaco) / len(sem_espaco)
+    comeco = _comeca_como_codigo(texto)
+    ponto_e_virgula = texto.rstrip().endswith(";")
+    return ((comeco and (densidade >= 0.05 or ponto_e_virgula))
+            or (ponto_e_virgula and densidade >= 0.05))
+
+
+# Palavras que so a frase tem: as palavras reservadas do programa ("is",
+# "not", "in", "for", "and", "or", "as") ficam de fora de proposito.
+_PALAVRAS_DE_FRASE = frozenset(
+    "que de do da dos das para com um uma uns umas não se é em no na nos nas ao aos "
+    "pelo pela pelos pelas mas como isso este esta esse essa são foi ser você vamos "
+    "the of to that this which are be can will you we".split())
+
+
+def _tem_cara_de_frase(texto) -> bool:
+    palavras = texto.split()
+    return (len(palavras) >= 4 and _fracao_de_letras(texto) >= 0.75
+            and sum(1 for p in palavras if p.lower().strip(".,;:!?") in _PALAVRAS_DE_FRASE) >= 2)
+
+
+def _fracao_de_letras(texto) -> float:
+    sem_espaco = [c for c in texto if not c.isspace()]
+    return sum(c.isalpha() for c in sem_espaco) / len(sem_espaco) if sem_espaco else 0.0
+
+
+def _fileiras_do_ocr(blocos_texto):
+    """As linhas da camada de OCR agrupadas pela altura, de cima para baixo.
+
+    O OCR entrega em blocos proprios o comentario a direita do codigo ("# a
+    recebe 1"), cada coluna de uma tabela e cada rotulo de uma tela: o que
+    esta na mesma altura da pagina e uma fileira so. Cada fileira e
+    {"caixa", "texto", "linhas"}.
+    """
+    linhas = sorted((l for b in blocos_texto for l in b.get("lines", [])
+                     if l.get("bbox") and _texto_da_linha(l).strip()),
+                    key=lambda l: (l["bbox"][1] + l["bbox"][3]) / 2)
+    fileiras = []
+    for linha in linhas:
+        caixa = linha["bbox"]
+        dona = None
+        for fileira in fileiras[-3:]:
+            outra = fileira["caixa"]
+            comum = min(caixa[3], outra[3]) - max(caixa[1], outra[1])
+            if comum >= min(caixa[3] - caixa[1], outra[3] - outra[1]) * 0.5:
+                dona = fileira
+        if dona is None:
+            fileiras.append({"caixa": tuple(caixa), "linhas": [linha]})
+        else:
+            dona["caixa"] = _uniao(dona["caixa"], caixa)
+            dona["linhas"].append(linha)
+    for fileira in fileiras:
+        fileira["linhas"].sort(key=lambda l: l["bbox"][0])
+        fileira["texto"] = " ".join(_texto_da_linha(l).strip() for l in fileira["linhas"])
+    fileiras.sort(key=lambda f: f["caixa"][1])
+    return fileiras
+
+
+def _fileira_de_codigo(texto) -> bool:
+    """Fileira do escaneado que e codigo, saida do console ou linha de tabela."""
+    return bool(_RE_PROMPT_DO_OCR.match(texto) or _RE_COMENTARIO_DO_OCR.match(texto)
+                or _linha_ocr_de_codigo(texto))
+
+
+def _codigo_sem_duvida(texto) -> bool:
+    """Uma linha so ja basta para ser codigo: prompt, comentario ou chamada."""
+    return bool(_RE_PROMPT_DO_OCR.match(texto) or _RE_COMENTARIO_DO_OCR.match(texto)
+                or _parece_linha_de_codigo(texto) or _RE_PROMPT_OU_DADO.search(texto)
+                or _RE_CHAMADA_OU_ATRIBUICAO.match(texto.strip()))
+
+
+def _inicios_das_celulas(fileira, corpo) -> List[float]:
+    """Onde comeca cada pedaco lado a lado (separados por mais de um corpo)."""
+    inicios, fim = [], None
+    for linha in fileira["linhas"]:
+        if fim is None or linha["bbox"][0] - fim > corpo:
+            inicios.append(float(linha["bbox"][0]))
+        fim = linha["bbox"][2] if fim is None else max(fim, linha["bbox"][2])
+    return inicios
+
+
+def _celulas_da_fileira(fileira, corpo) -> int:
+    """Quantos pedacos lado a lado, separados por mais de um corpo, a fileira tem."""
+    return len(_inicios_das_celulas(fileira, corpo))
+
+
+def _colunas_alinhadas(fileiras, corpo) -> bool:
+    """Cada fileira divide uma coluna com a de baixo: alguma celula, fora a
+    primeira, comeca no mesmo ponto (a menos de um corpo) nas duas."""
+    inicios = [_inicios_das_celulas(f, corpo)[1:] for f in fileiras]
+    return all(any(abs(a - b) <= corpo for a in cima for b in baixo)
+               for cima, baixo in zip(inicios, inicios[1:]))
+
+
 def _valor_romano(texto) -> int:
     """Valor de "iii", "xiv"... (so minusculas, como em `_RE_PAGINA_ROMANA`)."""
     valores = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100}
@@ -2236,18 +2602,50 @@ def _valor_de_folha(texto):
     return ("romano", valor) if valor > 0 else None
 
 
-def _faixa_de_folha(blocos_texto, em_cima):
+# Numero da folha numa PONTA da linha do cabecalho corrido, separado do resto
+# por um separador de diagramacao: "110 | Capítulo 4: Treinando Modelos",
+# "Regressão Linear | 111", "xiv • Prefácio", "12 — Introdução", ou um espaco
+# largo (eme, tabulacao, dois espacos). As tres partes vem em linhas soltas
+# do PDF, mas `_reatar_linhas_partidas` as junta numa so -- e o numero
+# "sozinho" deixava de existir: o rodape ficava no meio do texto em 521 das
+# 577 paginas de um livro. Espaco simples nao basta: "Capítulo 4" e titulo.
+_NUMERO_DE_FOLHA = r"(\d{1,4}|[ivxlc]{1,7}|[IVXLC]{1,7})"
+_SEPARADOR_DE_FOLHA = (r"(?:\s*[|•·]\s*|\s+[–—]\s+|[\u2002\u2003\u2007\t]\s*"
+                       r"|\s*[\u2002\u2003\u2007\t]|\s{2,})")
+_RE_FOLHA_NO_COMECO = re.compile(r"^\s*" + _NUMERO_DE_FOLHA + _SEPARADOR_DE_FOLHA + r"(?=\S)")
+_RE_FOLHA_NO_FIM = re.compile(r"(?<=\S)" + _SEPARADOR_DE_FOLHA + _NUMERO_DE_FOLHA + r"\s*$")
+
+
+def _valor_de_folha_na_ponta(texto):
+    """(especie, valor) do numero da folha que abre ou fecha a linha do
+    cabecalho corrido ("110 | Capítulo 4"), ou None."""
+    texto = texto or ""
+    for regra in (_RE_FOLHA_NO_COMECO, _RE_FOLHA_NO_FIM):
+        achado = regra.search(texto)
+        if achado:
+            valor = _valor_de_folha(achado.group(1))
+            if valor:
+                return valor
+    return None
+
+
+def _faixa_de_folha(blocos_texto, em_cima, respiro_minimo=0.8):
     """((especie, valor), linhas da faixa) quando a linha mais alta
     (`em_cima`) ou a mais baixa da pagina traz o numero da folha; senao None.
 
     A faixa sao as linhas na mesma altura da linha da ponta. O numero tem
     de estar sozinho numa das pontas dela (esquerda ou direita), o resto da
     faixa -- o cabecalho corrido -- e curto, e ha um respiro entre a faixa
-    e o texto da pagina.
+    e o texto da pagina. `respiro_minimo` em alturas da linha da ponta: na
+    camada de OCR a caixa de cada linha inclui a entrelinha, e o respiro
+    medido entre caixas encolhe.
     """
+    # Linha sem letra nem algarismo ("...", ".,") e sujeira do papel que o
+    # OCR leu na borda da pagina: nao e a ponta da pagina.
     linhas = [l for b in blocos_texto for l in b.get("lines", [])
               if l.get("bbox") and _texto_da_linha(l).strip()
-              and abs((l.get("dir") or (1.0, 0.0))[0]) >= 0.99]
+              and abs((l.get("dir") or (1.0, 0.0))[0]) >= 0.99
+              and any(c.isalnum() for c in _texto_da_linha(l))]
     if len(linhas) < 2:
         return None
     if em_cima:
@@ -2271,6 +2669,8 @@ def _faixa_de_folha(blocos_texto, em_cima):
         valor = _valor_de_folha(_texto_da_linha(candidata))
         if valor:
             break
+    if not valor and len(faixa) == 1:
+        valor = _valor_de_folha_na_ponta(_texto_da_linha(faixa[0]))
     if not valor:
         return None
     if sum(len(_texto_da_linha(l).strip()) for l in faixa) > 110:
@@ -2281,7 +2681,7 @@ def _faixa_de_folha(blocos_texto, em_cima):
         respiro = min(l["bbox"][1] for l in fora) - base
     else:
         respiro = topo - max(l["bbox"][3] for l in fora)
-    if respiro < altura * 0.8:
+    if respiro < altura * respiro_minimo:
         return None
     return valor, faixa
 
@@ -3697,6 +4097,7 @@ class MotorReflow:
         largura = dados.get("width") or pagina.rect.width or 1
         altura = dados.get("height") or pagina.rect.height or 1
 
+        _limpar_spans(dados)
         if not self.camada_ocr:
             _achatar_capitular(dados)
         blocos_texto = [b for b in dados.get("blocks", [])
@@ -3729,6 +4130,9 @@ class MotorReflow:
                 bloco["lines"] = [l for l in bloco["lines"]
                                   if abs((l.get("dir") or (1.0, 0.0))[0]) >= 0.5]
             blocos_texto = [b for b in blocos_texto if b["lines"]]
+            # Cabecalho corrido com o numero da folha ("104 Introducao a
+            # Programacao com Python"): a mesma prova do PDF nativo.
+            blocos_texto = self._tirar_numero_da_folha(numero, blocos_texto)
         blocos_imagem = _imagens_da_pagina(pagina, bool(self.imagens_recorrentes))
 
         chars = sum(len(_texto_da_linha(l)) for b in blocos_texto for l in b.get("lines", []))
@@ -3919,10 +4323,24 @@ class MotorReflow:
         # colocou, em vez de num amontoado no rodape da pagina.
         # Tabela de verdade (com grade) entra como recorte da pagina: as
         # celulas, lidas como texto corrido, viravam frases embaralhadas.
+        # Livro escaneado com camada de OCR: codigo, tabela e tela de programa
+        # entram como recorte da foto da pagina (ver `_recortes_do_escaneado`).
+        figuras_do_ocr, codigo_do_ocr = [], []
+        if (self.camada_ocr and not self._sumario_nesta
+                and not self._duas_colunas(blocos_texto, largura)):
+            figuras_do_ocr, codigo_do_ocr = self._recortes_do_escaneado(
+                pagina, blocos_texto, blocos_imagem)
+            if figuras_do_ocr:
+                blocos_texto = _sem_as_linhas(blocos_texto, {
+                    id(l) for f in figuras_do_ocr for b in f["consumidos"] for l in b["lines"]})
         blocos_antes_das_tabelas = blocos_texto
         tabelas = self._tabelas_da_pagina(pagina, blocos_texto)
         tabelas += [caixa for caixa in self._tabelas_sem_grade(blocos_texto)
                     if not any(_dentro(caixa, outra, 0.5) for outra in tabelas)]
+        if codigo_do_ocr:
+            tabelas = [caixa for caixa in tabelas
+                       if not any(_area_comum(caixa, outra) > 0 for outra in codigo_do_ocr)]
+            tabelas += codigo_do_ocr
         # Formula em destaque e quadro de algoritmo: tambem como recorte.
         formulas = [caixa for caixa in caixas_de_formula
                     if not any(_dentro(caixa, outra, 0.5) for outra in tabelas)]
@@ -3930,7 +4348,8 @@ class MotorReflow:
         if tabelas:
             blocos_texto = _sem_o_texto_das_tabelas(blocos_texto, tabelas)
         figuras = self._figuras_da_pagina(pagina, blocos_imagem, blocos_texto,
-                                          largura, altura)
+                                          largura, altura, previas=figuras_do_ocr,
+                                          recortes=tabelas if self.camada_ocr else ())
         if tabelas:
             # O desenho da grade nao e tambem uma figura.
             figuras = [f for f in figuras
@@ -4024,7 +4443,7 @@ class MotorReflow:
         if any(_RE_LEGENDA_DE_ALGORITMO.match(_texto_da_linha(l).strip())
                for b in blocos_texto for l in b.get("lines", [])):
             try:
-                desenhos = pagina.get_drawings()
+                desenhos = _desenhos_da_pagina(pagina)
             except Exception:
                 desenhos = []
             if len(desenhos) <= _MAX_TRACOS:
@@ -4046,7 +4465,7 @@ class MotorReflow:
         com o codigo --, e viraria imagem, perdendo busca, grifo e realce.
         """
         try:
-            desenhos = pagina.get_drawings()
+            desenhos = _desenhos_da_pagina(pagina)
         except Exception:
             return []
         if not desenhos or len(desenhos) > _MAX_TRACOS:
@@ -4870,19 +5289,23 @@ class MotorReflow:
             valores = set()
             if 0 <= numero < len(self.doc):
                 try:
-                    dados = self.doc.load_page(numero).get_text(
-                        "dict", flags=_FLAGS_SEM_IMAGEM)
+                    folha = self.doc.load_page(numero)
+                    dados = _endireitar(folha.get_text("dict", flags=_FLAGS_SEM_IMAGEM), folha)
                     blocos = [b for b in dados.get("blocks", [])
                               if b.get("type") == 0 and b.get("lines")]
                     blocos = _reatar_linhas_partidas(blocos)
                 except Exception:
                     blocos = []
                 for em_cima in (True, False):
-                    faixa = _faixa_de_folha(blocos, em_cima)
+                    faixa = _faixa_de_folha(blocos, em_cima, self._respiro_da_folha)
                     if faixa:
                         valores.add(faixa[0])
             guardadas[numero] = valores
         return guardadas[numero]
+
+    @property
+    def _respiro_da_folha(self):
+        return 0.4 if self.camada_ocr else 0.8
 
     def _tirar_numero_da_folha(self, numero, blocos_texto):
         """Tira o numero da pagina impresso quando ele fica FORA da faixa de
@@ -4901,7 +5324,7 @@ class MotorReflow:
         "3" no fim de uma pagina cujas vizinhas nao seguem a conta fica.
         """
         for em_cima in (False, True):
-            faixa = _faixa_de_folha(blocos_texto, em_cima)
+            faixa = _faixa_de_folha(blocos_texto, em_cima, self._respiro_da_folha)
             if not faixa:
                 continue
             (especie, impresso), linhas = faixa
@@ -6327,17 +6750,45 @@ class MotorReflow:
 
     # ------------------------------------------------------------------ figuras
     def _figuras_da_pagina(self, pagina, blocos_imagem, blocos_texto,
-                           largura_pag, altura_pag) -> List[dict]:
+                           largura_pag, altura_pag, previas=(), recortes=()) -> List[dict]:
         """Regioes da pagina que valem como ilustracao, na forma
         {"bbox": ..., "consumidos": [blocos de texto que ficam dentro dela]}.
 
         Junta as duas origens possiveis -- imagem embutida e desenho vetorial
         -- porque para quem le nao ha diferenca nenhuma entre as duas.
+        `previas`: figuras ja achadas na foto da pagina escaneada (pela
+        legenda), que as outras buscas nao repetem. `recortes`: caixas que
+        ja entram como recorte (codigo, tabela) -- a tinta delas nao e figura.
         """
-        figuras = self._figuras_embutidas(blocos_imagem, largura_pag, altura_pag)
+        figuras = list(previas) + self._figuras_embutidas(blocos_imagem, largura_pag, altura_pag)
+        if not self.camada_ocr:
+            usados = set()
+            for figura in figuras:
+                rotulos, caixa = self._rotulos_da_imagem(blocos_texto, figura["bbox"], usados)
+                if rotulos:
+                    figura.update(bbox=caixa, consumidos=rotulos, rotulos=True)
+                    usados.update(id(b) for b in rotulos)
         ocupadas = [f["bbox"] for f in figuras]
-        figuras.extend(self._figuras_vetoriais(pagina, blocos_texto, ocupadas,
-                                               largura_pag, altura_pag))
+        vetoriais = self._figuras_vetoriais(pagina, blocos_texto, ocupadas,
+                                            largura_pag, altura_pag)
+        if vetoriais:
+            # Imagem DENTRO de um desenho (o grafico com moldura, o icone no
+            # meio do fluxograma): o recorte do desenho ja a mostra, e a
+            # figura entrava duas vezes seguidas.
+            ficam = []
+            for figura in figuras:
+                dono = next((v for v in vetoriais
+                             if _fracao_dentro(figura["bbox"], v["bbox"]) > 0.7), None)
+                if dono is None:
+                    ficam.append(figura)
+                    continue
+                dono["bbox"] = _uniao(dono["bbox"], figura["bbox"])
+                dono["consumidos"] = list(dono["consumidos"]) + [
+                    b for b in figura["consumidos"] if b not in dono["consumidos"]]
+                if figura.get("rotulos"):
+                    dono["rotulos"] = True
+            figuras = ficam
+        figuras.extend(vetoriais)
         if self.camada_ocr:
             # O OCR le tambem as letras DENTRO da ilustracao (o folder da
             # foto, a tela do celular) e as cuspia no meio do texto como
@@ -6348,7 +6799,7 @@ class MotorReflow:
                     dentro, chars, _mono = self._texto_na_area(blocos_texto, figura["bbox"])
                     if chars <= _MAX_CHARS_FIGURA * 2:
                         figura["consumidos"] = dentro
-            ocupadas = [f["bbox"] for f in figuras]
+            ocupadas = [f["bbox"] for f in figuras] + list(recortes)
             figuras.extend(self._figuras_da_foto(pagina, blocos_texto, ocupadas,
                                                  largura_pag, altura_pag))
         return figuras
@@ -6446,6 +6897,346 @@ class MotorReflow:
             figuras.append({"bbox": caixa, "consumidos": dentro})
         return figuras
 
+    # ------------------------------------------- livro escaneado com camada de OCR
+    def _recortes_do_escaneado(self, pagina, blocos_texto, blocos_imagem):
+        """(figuras, caixas de codigo) da pagina do livro escaneado que ja traz
+        o texto reconhecido (Acrobat, ABBYY, OCRmyPDF).
+
+        O OCR erra justamente onde nao ha frase para ajudar: o codigo sai com
+        letras trocadas ("whHe True:", "pri.nt", "PrograMa"), a tabela sai
+        embaralhada e a tela de programa vira letras sem sentido. Esses
+        trechos entram como RECORTE da foto da pagina, exatamente como
+        impressos; o texto do OCR vai junto, sem aparecer, para a busca. O
+        texto corrido continua texto. (Mesma regra do livro que o proprio
+        Lumina reconhece com o OCR do Windows, em `_extrair`.)
+        """
+        fileiras = _fileiras_do_ocr(blocos_texto)
+        if len(fileiras) < 2:
+            return [], []
+        largura_pag, altura_pag = pagina.rect.width, pagina.rect.height
+        tipos, altura_prosa, margem = self._tipos_das_fileiras(fileiras, altura_pag)
+        ocupadas = [f["bbox"] for f in self._figuras_embutidas(blocos_imagem, largura_pag, altura_pag)]
+        figuras = self._figuras_pela_legenda(pagina, fileiras, tipos, altura_prosa, margem, ocupadas)
+        if not self.codigo_por_conteudo:
+            return figuras, []
+        tomadas = {id(l) for f in figuras for b in f["consumidos"] for l in b["lines"]}
+        livres = {k for k, f in enumerate(fileiras)
+                  if not any(id(l) in tomadas for l in f["linhas"])}
+        codigo = [caixa for caixa in self._codigo_do_escaneado(fileiras, tipos, altura_prosa,
+                                                               margem, livres)
+                  if not any(_area_comum(caixa, f["bbox"]) > 0 for f in figuras)]
+        return figuras, codigo
+
+    def _tipos_das_fileiras(self, fileiras, altura_pag):
+        """Classifica cada fileira da pagina escaneada.
+
+        "prosa" (linha longa, cheia de letras, da largura da coluna),
+        "codigo", "legenda", "titulo", "miuda" (letra bem menor que a do
+        texto: rotulo de tela ou de desenho), "margem" (cabecalho e rodape)
+        ou "outra". Devolve (tipos, altura da linha de prosa, margem esquerda
+        da prosa -- None se a pagina nao tem prosa).
+        """
+        corpo = self.tamanho_corpo
+        coluna = self._coluna_pagina or (min(f["caixa"][0] for f in fileiras),
+                                         max(f["caixa"][2] for f in fileiras))
+        largura_coluna = max(1.0, coluna[1] - coluna[0])
+        # A altura da linha de texto vem das linhas LARGAS e cheias de letras:
+        # numa pagina com uma tela de programa, as linhas miudas da tela sao
+        # muitas e puxavam a mediana para baixo.
+        cheias = [f for f in fileiras
+                  if len(f["texto"]) >= 40 and _fracao_de_letras(f["texto"]) >= 0.7]
+        largas = [f for f in cheias if f["caixa"][2] - f["caixa"][0] >= largura_coluna * 0.6]
+        # Linha de tabela com celulas de duas linhas ("Pode repetir valores,
+        # mas as chaves devem ser") e alta e larga: numa pagina quase so de
+        # tabela, ela puxava a altura da prosa para cima e o resto da tabela
+        # passava por letra miuda.
+        inteiras = [f for f in largas if _celulas_da_fileira(f, corpo) == 1]
+        if len(inteiras) >= 2:
+            largas = inteiras
+        alturas = [f["caixa"][3] - f["caixa"][1] for f in (largas if len(largas) >= 2 else cheias)]
+        if len(alturas) < 2:
+            alturas = [f["caixa"][3] - f["caixa"][1] for f in fileiras]
+        altura_prosa = statistics.median(alturas) if alturas else corpo * 1.3
+        tipos = []
+        for fileira in fileiras:
+            texto, caixa = fileira["texto"], fileira["caixa"]
+            altura, largura = caixa[3] - caixa[1], caixa[2] - caixa[0]
+            spans = [s for l in fileira["linhas"] for s in l.get("spans", [])
+                     if s.get("text", "").strip()]
+            chars = sum(len(s["text"].strip()) for s in spans) or 1
+            negrito = sum(len(s["text"].strip()) for s in spans if _eh_negrito(s)) / chars
+            tamanho = max((_tamanho_tipico(l) for l in fileira["linhas"]), default=0.0)
+            if caixa[3] <= altura_pag * 0.075 or caixa[1] >= altura_pag * 0.94:
+                tipo = "margem"
+            elif _RE_LEGENDA.match(texto):
+                tipo = "legenda"
+            elif altura <= altura_prosa * 0.65:
+                tipo = "miuda"
+            elif _cara_de_codigo(texto):
+                tipo = "codigo"
+            # Prosa e UMA linha de texto: nem a fileira alta que o lixo do OCR
+            # cria dentro de uma tela, nem a linha de tabela com celulas
+            # afastadas ("a1   Sim   Embora contenha um numero...").
+            elif (len(texto) >= 40 and _fracao_de_letras(texto) >= 0.72
+                  and largura >= largura_coluna * 0.6
+                  and altura_prosa * 0.75 <= altura <= altura_prosa * 1.5
+                  and _celulas_da_fileira(fileira, corpo) == 1
+                  and not _RE_PROMPT_DO_OCR.match(texto)
+                  and not _RE_COMENTARIO_DO_OCR.match(texto)):
+                tipo = "prosa"
+            elif _fileira_de_codigo(texto):
+                tipo = "codigo"
+            elif (_RE_TITULO_NUMERADO.match(texto)
+                  or (negrito >= 0.7 and tamanho >= corpo * 0.95 and len(texto) <= 90)):
+                tipo = "titulo"
+            else:
+                tipo = "outra"
+            tipos.append(tipo)
+        def margem_da_prosa():
+            # A margem precisa de duas linhas de prosa nela: numa pagina so
+            # de programa, uma linha longa tomada por prosa nao vira margem.
+            prosa = sorted(f["caixa"][0] for f, t in zip(fileiras, tipos) if t == "prosa")
+            if len(prosa) < 2 or prosa[1] - prosa[0] > 4:
+                return None
+            return prosa[0]
+
+        margem = margem_da_prosa()
+        # Linha longa de programa com o comeco estragado pelo OCR ("wtth
+        # open(...)", "ralse ValueError(...)", "i.f nulo_ou_vazio(...)") ou de
+        # SQL ("create table tipos(id integer primary key,") passa por prosa
+        # pelas letras. Mas e cheia de sinais de programa e nao ocupa a
+        # coluna inteira, ou esta RECUADA como a listagem.
+        for k, fileira in enumerate(fileiras):
+            if tipos[k] != "prosa":
+                continue
+            texto, caixa = fileira["texto"], fileira["caixa"]
+            sinais = _densidade_de_programa(texto) >= 0.08
+            # Sem margem de prosa (pagina so de programa), basta a densidade.
+            recuada = margem is None or caixa[0] >= margem + corpo * 0.6
+            if ((recuada and (sinais or _comeca_como_codigo(texto)))
+                    or (sinais and caixa[2] - caixa[0] < largura_coluna * 0.85)):
+                tipos[k] = "codigo"
+        return tipos, altura_prosa, margem_da_prosa()
+
+    def _figuras_pela_legenda(self, pagina, fileiras, tipos, altura_prosa, margem, ocupadas):
+        """Ilustracao da pagina escaneada achada pela legenda dela.
+
+        A tela de programa (o site, a janela do instalador) tem letras: o OCR
+        as le como texto miudo e sem sentido ("Pythc- l J. ~", "Voe~
+        s~IMionou abrir.") e elas saiam no meio da leitura, com a legenda
+        "Figura 2.2 - Pagina de download" sozinha logo depois. A tela nao
+        aparecia: `_figuras_da_foto` so ve a tinta que o texto do OCR NAO
+        cobre. Aqui, entre a legenda e a linha de texto corrido mais proxima
+        (acima dela; abaixo, se acima nao houver espaco), o que tem tinta e a
+        figura -- com tudo o que o OCR leu dentro dela.
+        """
+        corpo = self.tamanho_corpo
+        altura_pag = pagina.rect.height
+
+        def leitura(k):
+            # Texto corrido (ou titulo, legenda, cabecalho): a figura para nele.
+            tipo, fileira = tipos[k], fileiras[k]
+            caixa = fileira["caixa"]
+            if tipo in ("prosa", "legenda", "margem"):
+                return True
+            # Titulo de verdade e numerado ou comeca na margem; a palavra
+            # grande dentro da tela ("python", "windows") nao para a figura.
+            if tipo == "titulo":
+                return bool(_RE_TITULO_NUMERADO.match(fileira["texto"])
+                            or margem is None or caixa[0] <= margem + corpo * 0.6)
+            # A ultima linha do paragrafo e curta, mas comeca na margem e tem
+            # a letra do texto.
+            return (tipo == "outra" and margem is not None
+                    and caixa[0] <= margem + corpo * 0.6
+                    and caixa[3] - caixa[1] >= altura_prosa * 0.75
+                    and len(fileira["texto"]) >= 12
+                    and _fracao_de_letras(fileira["texto"]) >= 0.7)
+
+        figuras, usadas = [], set()
+        for i, tipo in enumerate(tipos):
+            if tipo != "legenda" or not _RE_LEGENDA_DE_FIGURA.match(fileiras[i]["texto"]):
+                continue
+            legenda = fileiras[i]["caixa"]
+            for passo in (-1, 1):
+                j, dentro = i + passo, []
+                while 0 <= j < len(fileiras) and j not in usadas and not leitura(j):
+                    dentro.append(j)
+                    j += passo
+                if passo < 0:
+                    topo = fileiras[j]["caixa"][3] if j >= 0 else altura_pag * 0.06
+                    base = legenda[1]
+                else:
+                    topo = legenda[3]
+                    base = fileiras[j]["caixa"][1] if j < len(fileiras) else altura_pag * 0.95
+                if base - topo < max(30.0, corpo * 3):
+                    continue
+                caixa = self._tinta_na_faixa(pagina, topo + 1, base - 1)
+                if caixa is None or any(_area_comum(caixa, o) > 0 for o in ocupadas):
+                    continue
+                linhas = [l for k in dentro for l in fileiras[k]["linhas"]]
+                figuras.append({"bbox": caixa, "consumidos": [{"lines": linhas}] if linhas else []})
+                usadas.update(dentro)
+                break
+        return figuras
+
+    def _tinta_na_faixa(self, pagina, topo, base):
+        """Caixa do que esta impresso na foto da pagina entre `topo` e `base`,
+        na largura da coluna de texto -- ou None se a faixa esta em branco."""
+        coluna = self._coluna_pagina
+        if not coluna or base - topo < 4:
+            return None
+        x0 = max(0.0, coluna[0] - 20)
+        x1 = min(pagina.rect.width, coluna[1] + 20)
+        escala = 0.5
+        try:
+            pix = pagina.get_pixmap(matrix=fitz.Matrix(escala, escala),
+                                    clip=fitz.Rect(x0, topo, x1, base),
+                                    colorspace=fitz.csGRAY, alpha=False)
+        except Exception:
+            return None
+        dados, passo, largura_px = pix.samples, pix.stride, pix.width
+        tinta = bytes(1 if v < 190 else 0 for v in range(256))
+        linhas_com_tinta, esquerda, direita = [], largura_px, -1
+        for y in range(pix.height):
+            linha = dados[y * passo:y * passo + largura_px].translate(tinta)
+            if linha.count(1) >= 2:
+                linhas_com_tinta.append(y)
+                esquerda = min(esquerda, linha.find(1))
+                direita = max(direita, linha.rfind(1))
+        if (len(linhas_com_tinta) < max(4, pix.height * 0.15)
+                or (linhas_com_tinta[-1] - linhas_com_tinta[0]) / escala < 20):
+            return None
+        return (x0 + esquerda / escala, topo + linhas_com_tinta[0] / escala,
+                x0 + (direita + 1) / escala, topo + (linhas_com_tinta[-1] + 1) / escala)
+
+    def _codigo_do_escaneado(self, fileiras, tipos, altura_prosa, margem, livres):
+        """Caixas dos trechos de codigo e das tabelas da pagina escaneada.
+
+        Um trecho e uma sequencia de fileiras seguidas, sem prosa no meio,
+        que o livro DESTACA do texto: recuadas em relacao a margem (a
+        listagem e recuada; a ultima linha de um paragrafo, nao), centradas
+        ("True or False and not True" no meio da coluna) ou com celulas lado
+        a lado (tabela). Fileira de codigo curta entra mesmo sem recuo. As
+        linhas sem cara de codigo ("break", "True", o "whHe True:" que o OCR
+        estragou) entram quando estao no meio do trecho e recuadas como ele.
+        O trecho vale se ao menos um terco das fileiras e codigo, se abre com
+        o comentario da listagem ("# Programa 11.4"), se e uma tabela
+        (legenda "Tabela N" logo acima; quase toda fileira com tres celulas;
+        ou, na continuacao sem legenda, recuada e com as colunas alinhadas),
+        ou se e um bloco centrado.
+        """
+        corpo = self.tamanho_corpo
+        coluna = self._coluna_pagina or (min(f["caixa"][0] for f in fileiras),
+                                         max(f["caixa"][2] for f in fileiras))
+        largura_coluna = max(1.0, coluna[1] - coluna[0])
+        meio_coluna = (coluna[0] + coluna[1]) / 2
+        folga = max(corpo * 1.6, altura_prosa * 1.2)
+        celulas = [_celulas_da_fileira(f, corpo) for f in fileiras]
+        centradas = set()
+        grupos, atual, tabela_aberta = [], [], False
+        for k, fileira in enumerate(fileiras):
+            tipo, caixa, texto = tipos[k], fileira["caixa"], fileira["texto"]
+            if tipo == "legenda":
+                tabela_aberta = bool(_RE_LEGENDA_DE_TABELA_OCR.match(texto))
+            recuada = margem is None or caixa[0] >= margem + corpo * 0.6
+            largura = caixa[2] - caixa[0]
+            curta = largura <= largura_coluna * 0.6
+            tamanho = max((_tamanho_tipico(l) for l in fileira["linhas"]), default=0.0)
+            if (margem is not None and recuada and largura <= largura_coluna * 0.7
+                    and abs((caixa[0] + caixa[2]) / 2 - meio_coluna) <= max(corpo, largura_coluna * 0.04)
+                    and tamanho <= corpo * 1.05 and tipo in ("codigo", "outra", "titulo")):
+                centradas.add(k)
+            # Frase do texto que so PARECE recuada: o escaneado come as
+            # primeiras letras da linha junto da lombada ("-antagem e que se
+            # trocarmos L para:", de "A vantagem").
+            frase = _tem_cara_de_frase(texto)
+            # O codigo do livro vem em negrito: "True" sozinho na linha nao e
+            # titulo. Titulo de verdade e numerado ("3.3.3 Expressoes").
+            neutra = tipo == "outra" or (tipo == "titulo" and not _RE_TITULO_NUMERADO.match(texto))
+            # A ultima linha do paragrafo comeca onde a linha de cima comecou;
+            # a do item de lista ("4. A sintaxe do super() e diferente... /
+            # classe como parametro:"), um pouco depois do numero.
+            if neutra and k > 0 and tipos[k - 1] == "prosa":
+                recuo = caixa[0] - fileiras[k - 1]["caixa"][0]
+                if (abs(recuo) <= 3 or (0 < recuo <= corpo * 2.5
+                                        and _RE_MARCADOR.match(fileiras[k - 1]["texto"]))):
+                    neutra = False
+            entra = k in livres and (
+                (tipo == "codigo" and (recuada or curta))
+                or (neutra and recuada and not _RE_MARCADOR.match(texto)
+                    and (tabela_aberta or not frase))
+                or (celulas[k] >= 2 and tipo in ("codigo", "outra", "titulo"))
+                or k in centradas)
+            if atual and (not entra or caixa[1] - fileiras[atual[-1]]["caixa"][3] > folga):
+                grupos.append(atual)
+                atual = []
+            if entra:
+                atual.append(k)
+            elif tipo != "legenda":
+                tabela_aberta = False
+        if atual:
+            grupos.append(atual)
+        caixas = []
+        for grupo in grupos:
+            # Indice remissivo ("tuplas, 130", "TypeError, 236"): os numeros de
+            # pagina dao cara de codigo a linha, mas e texto do livro. A
+            # tabela so de numeros ("1   10,00") tambem tem essa forma; o
+            # indice tem as palavras.
+            pedacos = [_texto_da_linha(l).strip() for k in grupo for l in fileiras[k]["linhas"]]
+            de_indice = [t for t in pedacos if _RE_ENTRADA_DE_INDICE.match(t)]
+            if (len(pedacos) >= 4 and len(de_indice) >= len(pedacos) * 0.6
+                    and sum(1 for t in de_indice if any(c.isalpha() for c in t)) >= len(pedacos) * 0.3):
+                continue
+            fortes = sum(1 for k in grupo if tipos[k] == "codigo")
+            com_celulas = sum(1 for k in grupo if celulas[k] >= 2)
+            anterior = grupo[0] - 1
+            # Sem legenda, a tabela precisa de tres colunas: duas colunas lado
+            # a lado sao tambem o indice remissivo.
+            com_tres = sum(1 for k in grupo if celulas[k] >= 3)
+            # Tabela sem legenda e RECUADA do texto. O indice remissivo, em
+            # duas colunas, nao tem prosa na pagina (margem None).
+            recuado = margem is not None and all(
+                fileiras[k]["caixa"][0] >= margem + corpo * 0.6 for k in grupo)
+            # A continuacao da tabela na pagina seguinte, ou a tabela que o
+            # programa imprime: celulas lado a lado e colunas alinhadas de uma
+            # fileira para a outra. O cabecalho fica de fora da conta: o
+            # titulo da coluna vem centrado ("Descricao") ou junto do outro
+            # ("Regiao Numero de Estados").
+            corpo_da_tabela = grupo[1:]
+            continuacao = (recuado and len(corpo_da_tabela) >= 2
+                           and all(celulas[k] >= 2 for k in corpo_da_tabela)
+                           and _colunas_alinhadas([fileiras[k] for k in corpo_da_tabela], corpo))
+            # O rastreamento ("salario | base | imposto" e, embaixo, so os
+            # valores que mudaram): cabecalho de tres colunas e o resto dentro
+            # da largura dele.
+            cabeca = fileiras[grupo[0]]["caixa"]
+            sob_cabecalho = (recuado and len(grupo) >= 2 and celulas[grupo[0]] >= 3
+                             and all(fileiras[k]["caixa"][0] >= cabeca[0] - corpo
+                                     and fileiras[k]["caixa"][2] <= cabeca[2] + corpo
+                                     for k in grupo[1:]))
+            tabela = ((anterior >= 0 and tipos[anterior] == "legenda"
+                       and _RE_LEGENDA_DE_TABELA_OCR.match(fileiras[anterior]["texto"])
+                       and com_celulas >= 2)
+                      or (len(grupo) >= 3 and com_tres >= len(grupo) * 0.6)
+                      or (len(grupo) >= 2 and com_tres == len(grupo))
+                      or continuacao or sob_cabecalho)
+            centrado = all(k in centradas for k in grupo) and (len(grupo) >= 2 or fortes)
+            # A listagem do livro abre com o comentario ("# Programa 11.4 -
+            # Consulta"); o resto dela, com as palavras estragadas pelo OCR
+            # ("lMport sqlite3", "wtth closing(...)"), ja entrou por estar
+            # recuada como ele.
+            listagem = len(grupo) >= 2 and bool(_RE_COMENTARIO_DO_OCR.match(fileiras[grupo[0]]["texto"]))
+            if not (tabela or centrado or listagem):
+                if fortes == 0 or fortes * 3 < len(grupo):
+                    continue
+                if len(grupo) == 1 and not _codigo_sem_duvida(fileiras[grupo[0]]["texto"]):
+                    continue
+            caixa = fileiras[grupo[0]]["caixa"]
+            for k in grupo[1:]:
+                caixa = _uniao(caixa, fileiras[k]["caixa"])
+            caixas.append(caixa)
+        return caixas
+
     def _figuras_embutidas(self, blocos_imagem, largura_pag, altura_pag) -> List[dict]:
         """Imagens do arquivo, ja sem icone nem marca d'agua e ja fundidas."""
         candidatas = []
@@ -6469,6 +7260,66 @@ class MotorReflow:
         return [{"bbox": grupo["bbox"], "consumidos": []}
                 for grupo in _agrupar_caixas(candidatas, _FOLGA_UNIAO)]
 
+    _RE_PALAVRA_DE_ROTULO = re.compile(r"[^\W_]+")
+
+    def _rotulos_da_imagem(self, blocos_texto, caixa, ja_usados):
+        """Rotulos de grafico escritos POR CIMA da imagem (eixos, nomes das
+        series, palavras nas caixas de um fluxograma): (blocos, caixa da
+        figura com eles) ou ([], caixa).
+
+        O PDF guarda o grafico como imagem e as palavras dele como texto
+        solto. A figura e um recorte da pagina, entao as palavras ja aparecem
+        nela -- e apareciam DE NOVO como paragrafos soltos antes da legenda
+        ("PIB per capita", "Satisfação de vida"): 92 das 200 figuras de um
+        livro de aprendizado de maquina.
+
+        Prova exigida de cada bloco, para nao engolir texto do livro:
+          * fica dentro da imagem ou colado na borda dela (o titulo do eixo
+            fica do lado de fora, a menos de uma linha e meia);
+          * e rotulo: linhas de ate cinco palavras, nada de legenda
+            ("Figura 1-2.") nem de codigo;
+          * tem letra de rotulo: menor que a do corpo ou de outra familia.
+        Um paragrafo de verdade por cima da imagem cancela tudo: ali a imagem
+        e fundo, e o texto e do livro. Os rotulos nao somem: vao como texto
+        da figura (busca e voz).
+        """
+        corpo = self.tamanho_corpo or 10.0
+        familia_corpo = getattr(self, "fonte_corpo", "") or ""
+        folga = corpo * 1.5
+        perto = (caixa[0] - folga, caixa[1] - folga, caixa[2] + folga, caixa[3] + folga)
+
+        def letra_de_rotulo(span):
+            if (span.get("size") or corpo) <= corpo * 0.93:
+                return True
+            return bool(familia_corpo) and _familia_fonte(span.get("font", "")) != familia_corpo
+
+        rotulos, chars = [], 0
+        for bloco in blocos_texto:
+            bbox = bloco.get("bbox")
+            if id(bloco) in ja_usados or not bbox or _fracao_dentro(bbox, perto) < 0.8:
+                continue
+            textos = [_texto_da_linha(l).strip() for l in bloco.get("lines", [])]
+            textos = [t for t in textos if t]
+            if not textos:
+                continue
+            spans = [s for l in bloco.get("lines", []) for s in l.get("spans", [])
+                     if (s.get("text") or "").strip()]
+            # Palavras, nao pedacos: "Brasil — México" (a fileira que o
+            # leitor de tabela montou com os nomes do grafico) sao duas.
+            if (all(len(self._RE_PALAVRA_DE_ROTULO.findall(t)) <= 5 for t in textos)
+                    and not any(_RE_LEGENDA.match(t) for t in textos)
+                    and not any(_eh_mono(s) for s in spans)
+                    and all(letra_de_rotulo(s) for s in spans)):
+                rotulos.append(bloco)
+                chars += sum(len(t) for t in textos)
+            elif _fracao_dentro(bbox, caixa) >= 0.5:
+                return [], caixa
+        if not rotulos or chars > _MAX_CHARS_FIGURA:
+            return [], caixa
+        for bloco in rotulos:
+            caixa = _uniao(caixa, tuple(bloco["bbox"]))
+        return rotulos, caixa
+
     def _figuras_vetoriais(self, pagina, blocos_texto, ocupadas,
                            largura_pag, altura_pag) -> List[dict]:
         """Diagramas desenhados com tracos, e nao com uma imagem.
@@ -6484,7 +7335,7 @@ class MotorReflow:
         reflow, a busca e o grifo daquele trecho.
         """
         try:
-            desenhos = pagina.get_drawings()
+            desenhos = _desenhos_da_pagina(pagina)
         except Exception:
             return []
         if not desenhos or len(desenhos) > _MAX_TRACOS:
@@ -6704,7 +7555,10 @@ class MotorReflow:
             if pix.width < 4 or pix.height < 4:
                 return None
             altura_pt = max(1.0, retangulo.height)
-            return Bloco("imagem", imagem=pix.tobytes("png"),
+            png = pix.tobytes("png")
+            if self.camada_ocr or self.escaneado_com_texto:
+                png = _limpar_papel(pix) or png
+            return Bloco("imagem", imagem=png,
                          largura_img=pix.width, altura_img=pix.height,
                          recolorir=True,
                          altura_em_corpos=altura_pt / max(1.0, self.tamanho_corpo))

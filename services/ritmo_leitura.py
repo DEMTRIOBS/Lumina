@@ -55,7 +55,8 @@ from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from configuracoes import PALAVRAS_POR_MINUTO
-from database.sqlite_db import conexao
+# O teto do dia impossivel e o mesmo da correcao do diario no banco.
+from database.sqlite_db import SEGUNDOS_MAXIMOS_DIA, conexao
 # O mesmo piso das estatisticas: abrir por engano e fechar nao e leitura.
 from services.revisao import MINIMO_SEGUNDOS_DIA
 
@@ -63,7 +64,6 @@ PREFIXO_PALAVRAS = "palavras_pagina:"
 # Mesmo corte do leitor: abaixo disso e HQ/livro de imagens, sem ritmo de
 # palavras (o rodape mostra paginas restantes).
 MINIMO_PALAVRAS_PAGINA = 30
-SEGUNDOS_MAXIMOS_DIA = 16 * 3600
 PPM_MINIMO = 40.0
 PPM_MAXIMO = 1000.0
 FATOR_ATIPICO = 3.0

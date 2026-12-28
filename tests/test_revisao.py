@@ -352,6 +352,65 @@ class TestEstatisticas(BaseBanco):
         self.assertEqual(revisao.contar_pendentes(hoje=HOJE), 0)
 
 
+class TestDiaImpossivel(BaseBanco):
+    """Versoes antes da 2.6 somavam o livro esquecido aberto: houve um dia
+    real de 147 h para 9 paginas. A abertura do banco troca esse dia pelo
+    ritmo da propria pessoa e tira a diferenca do total do livro."""
+
+    def _dia(self, n):
+        return (HOJE - dt.timedelta(days=n)).isoformat()
+
+    def _segundos(self, data, id_livro="L1"):
+        with sqlite_db.conexao() as conn:
+            return conn.execute("SELECT segundos FROM leitura_diaria WHERE data = ? AND id_livro = ?",
+                                (data, id_livro)).fetchone()["segundos"]
+
+    def _reabrir(self):
+        sqlite_db.inicializar_banco()
+
+    def test_usa_o_ritmo_do_proprio_livro(self):
+        reg = self.banco.registrar_leitura_diaria
+        reg("L1", 1000, 10, self._dia(1))       # 100 s por pagina
+        reg("L1", 1200, 10, self._dia(2))       # 120
+        reg("L1", 1100, 10, self._dia(3))       # 110 -> mediana 110
+        reg("L1", 530470, 9, self._dia(4))      # o dia impossivel
+        self.banco.somar_tempo_leitura("L1", 0)
+        with sqlite_db.conexao() as conn:
+            conn.execute("UPDATE livros SET segundos_lidos = 533770 WHERE id_livro = 'L1'")
+        self._reabrir()
+        self.assertEqual(self._segundos(self._dia(4)), 990)
+        self.assertEqual(self._segundos(self._dia(1)), 1000)     # o resto nao muda
+        self.assertEqual(self.banco.obter_livro("L1")["segundos_lidos"], 533770 - 530470 + 990)
+
+    def test_sem_dias_do_livro_usa_os_outros(self):
+        self.banco.adicionar_livro("L2", "c:/y.pdf", "", "Livro Dois", "", 10)
+        reg = self.banco.registrar_leitura_diaria
+        for n, segundos in enumerate((300, 200, 400), start=1):
+            reg("L2", segundos, 2, self._dia(n))                 # 150, 100, 200 s/pag
+        reg("L1", 200000, 4, self._dia(5))
+        self._reabrir()
+        self.assertEqual(self._segundos(self._dia(5)), 4 * 150)
+
+    def test_sem_historico_usa_o_padrao_e_dia_sem_pagina_zera(self):
+        reg = self.banco.registrar_leitura_diaria
+        reg("L1", 100000, 2, self._dia(1))
+        reg("L1", 90000, 0, self._dia(2))
+        self._reabrir()
+        self.assertEqual(self._segundos(self._dia(1)), 2 * sqlite_db._SEGUNDOS_POR_PAGINA_PADRAO)
+        self.assertEqual(self._segundos(self._dia(2)), 0)
+
+    def test_dia_longo_mas_possivel_fica(self):
+        self.banco.registrar_leitura_diaria("L1", 6 * 3600, 30, self._dia(1))
+        self._reabrir()
+        self._reabrir()
+        self.assertEqual(self._segundos(self._dia(1)), 6 * 3600)
+
+    def test_total_nunca_fica_negativo(self):
+        self.banco.registrar_leitura_diaria("L1", 100000, 1, self._dia(1))
+        self._reabrir()
+        self.assertEqual(self.banco.obter_livro("L1")["segundos_lidos"], 0)
+
+
 class TestMetaDiaria(BaseBanco):
     def _ler(self, minutos, dia=HOJE):
         self.banco.registrar_leitura_diaria("L1", minutos * 60, 0, dia.isoformat())

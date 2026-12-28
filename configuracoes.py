@@ -9,7 +9,7 @@ import os
 from core.paths import migrar_dados_locais, user_path
 
 APP_NOME = "Lumina"
-APP_VERSAO = "2.10"
+APP_VERSAO = "2.11"
 
 # ---------------------------------------------------------------- ARMAZENAMENTO
 migrar_dados_locais(

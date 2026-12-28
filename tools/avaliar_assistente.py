@@ -29,6 +29,9 @@ Uso:
     python tools/avaliar_assistente.py --biblioteca [--livros "SQL,Django"] [--json saida.json]
     python tools/avaliar_assistente.py livro.pdf [outro.epub ...] [--json saida.json]
     python tools/avaliar_assistente.py --comparar antes.json depois.json
+    python tools/avaliar_assistente.py --biblioteca --livros "SQL" --reescrever
+        (liga a IA local instalada e mede a busca com a pergunta reescrita em
+        palavras do livro -- ver ia/roteador.termos_de_busca)
 
 A biblioteca e aberta SO PARA LEITURA; os indices sao montados de novo numa
 pasta temporaria (assim a medicao ve o codigo atual da busca).
@@ -173,11 +176,37 @@ def perguntas_do_livro(livro, outros, naturais=None):
     return saida
 
 
+# ------------------------------------------------------- IA local (opcional)
+def _cliente_local(pasta_ia_real, avisar=print):
+    """(cliente, servidor) da IA local instalada na pasta de dados REAL (so
+    leitura: o modelo e o executavel sao lidos, nada e gravado ali)."""
+    from ia import local
+    from ia.providers import LocalProvider
+    local.pasta_ia = lambda: pasta_ia_real
+    for chave in ("1.5b", "1b", "0.5b"):
+        if os.path.exists(os.path.join(pasta_ia_real, local.MODELOS[chave]["arquivo"])):
+            local.definir_modelo(chave)
+            break
+    servidor = local.ServidorProprio.instancia()
+    url = servidor.garantir_no_ar(espera=180)
+    if not url:
+        raise RuntimeError("a IA local nao subiu")
+    avisar("IA local: %s em %s" % (local.modelo_atual()["nome"], url))
+    return LocalProvider(url, local.modelo_atual()["nome"]), servidor
+
+
+REESCRITAS_DE_FORA_POR_LIVRO = 10
+
+
 # ----------------------------------------------------------------- medir
-def avaliar(prontos, avisar=print):
-    """{titulo: [registro por pergunta]}."""
+def avaliar(prontos, avisar=print, cliente=None):
+    """{titulo: [registro por pergunta]}. Com `cliente` (IA local), as
+    perguntas de leitor e uma amostra das de fora tambem sao buscadas com as
+    palavras-chave que a IA sugere (so as que ficaram abaixo do limiar de
+    redacao, como faria o assistente)."""
     naturais = _naturais()
     resultado = {}
+    redigir = _limiares()[0] if cliente is not None else None
     for livro in prontos:
         outros = [o for o in prontos if o is not livro]
         registros = []
@@ -190,9 +219,28 @@ def avaliar(prontos, avisar=print):
                     if faixa[0] <= bloco.pagina <= faixa[1]:
                         posicao = i
                         break
-            registros.append({"tipo": tipo, "pergunta": pergunta, "faixa": faixa,
-                              "confianca": round(confianca, 4), "posicao": posicao,
-                              "paginas": [b.pagina for b, _n in achados[:3]]})
+            registro = {"tipo": tipo, "pergunta": pergunta, "faixa": faixa,
+                        "confianca": round(confianca, 4), "posicao": posicao,
+                        "paginas": [b.pagina for b, _n in achados[:3]]}
+            if (cliente is not None and confianca < redigir
+                    and (tipo.startswith("natural")
+                         or (tipo == "fora" and sum(1 for r in registros if r.get("termos") is not None
+                                                    and r["tipo"] == "fora") < REESCRITAS_DE_FORA_POR_LIVRO))):
+                from ia.roteador import termos_de_busca
+                termos = termos_de_busca(cliente, pergunta)
+                registro["termos"] = termos
+                for nome, consulta in (("so", " ".join(termos)), ("junto", pergunta + " " + " ".join(termos))):
+                    alternativa = livro["indice"].buscar(consulta, 10) if termos else []
+                    nota = alternativa[0][1] if alternativa else 0.0
+                    pos = None
+                    if faixa is not None:
+                        for i, (bloco, _n) in enumerate(alternativa):
+                            if faixa[0] <= bloco.pagina <= faixa[1]:
+                                pos = i
+                                break
+                    registro["confianca_" + nome] = round(nota, 4)
+                    registro["posicao_" + nome] = pos
+            registros.append(registro)
         resultado[livro["titulo"]] = registros
     return resultado
 
@@ -304,6 +352,37 @@ def resumo(resultado, avisar=print):
         "%.2f" % novo_redigir if novo_redigir else "?", "%.2f" % novo_trechos if novo_trechos else "?"))
 
 
+def com_reescrita(registros, estrategia):
+    """Os registros como ficariam com a reescrita: quando a busca com as
+    palavras da IA da nota MAIOR que a original, vale a dela."""
+    saida = []
+    for r in registros:
+        nota = r.get("confianca_" + estrategia)
+        if nota is not None and nota > r["confianca"]:
+            r = dict(r, confianca=nota, posicao=r.get("posicao_" + estrategia))
+        saida.append(r)
+    return saida
+
+
+def resumo_reescrita(resultado, avisar=print):
+    todos = [r for regs in resultado.values() for r in regs]
+    if not any("termos" in r for r in todos):
+        return
+    redigir, trechos = _limiares()
+    avisar("\nReescrita pela IA local (so perguntas abaixo de %.2f):" % redigir)
+    for rotulo, regs in (("sem reescrita", todos), ("so palavras da IA", com_reescrita(todos, "so")),
+                         ("pergunta + palavras", com_reescrita(todos, "junto"))):
+        nat = [r for r in regs if r["tipo"] == "natural"]
+        fora = [r for r in regs if r["faixa"] is None]
+        mn, mf = medidas(nat), medidas(fora)
+        avisar("  %-20s leitor: acerto@3 %s MRR %s recusadas %s | fora: redige %s mostra %s recusa %s" % (
+            rotulo, _pct(mn.get("acerto@3")), _pct(mn.get("mrr")), _pct(mn.get("dentro_recusa")),
+            _pct(mf.get("fora_redige")), _pct(mf.get("fora_mostra")), _pct(mf.get("fora_recusa"))))
+    exemplos = [r for r in todos if r.get("termos")][:12]
+    for r in exemplos:
+        avisar("    %r -> %s" % (r["pergunta"][:55], ", ".join(r["termos"])[:90]))
+
+
 def comparar(antes, depois, avisar=print):
     todos_a, todos_d = [], []
     for titulo in depois:
@@ -345,11 +424,21 @@ def main(argumentos):
         if not livros:
             print("Nenhum livro.")
             return 1
-        resultado = avaliar(preparar(livros))
+        pasta_ia_real = os.path.join(os.environ.get("APPDATA", ""), "Lumina", "ia")
+        prontos = preparar(livros)
+        cliente = servidor = None
+        if "--reescrever" in argumentos:
+            cliente, servidor = _cliente_local(pasta_ia_real)
+        try:
+            resultado = avaliar(prontos, cliente=cliente)
+        finally:
+            if servidor is not None:
+                servidor.parar()
         if "--json" in argumentos:
             with open(argumentos[argumentos.index("--json") + 1], "w", encoding="utf-8") as arquivo:
                 json.dump(resultado, arquivo, ensure_ascii=False)
     resumo(resultado)
+    resumo_reescrita(resultado)
     return 0
 
 

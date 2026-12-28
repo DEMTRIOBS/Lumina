@@ -93,7 +93,8 @@ and notes live in `%APPDATA%\Lumina` in both versions, and uninstalling does
 not delete that data.
 
 **Updates:** once a day Lumina checks the Releases page (one anonymous request
-to GitHub, sending no data at all) and, if there is a new version, shows a
+to GitHub, sending no data at all), also when it stays open for days on end,
+and, if there is a new version, shows a
 notice with **Atualizar** (Update). It downloads the right file for your copy,
 closes, swaps it and reopens by itself. You can turn this off or check right
 away in *Configurações → Sobre* (Settings → About).
@@ -195,7 +196,18 @@ stays. Three fixes come with it that you only notice when they are missing:
   left out of the reading;
 - a **vector diagram** (flowchart, chart, schematic) comes back whole. Before,
   the drawing was ignored and only its inner labels were left, scattered as
-  loose words in the middle of the prose.
+  loose words in the middle of the prose;
+- a **chart with its labels written on top** (axes, country names, flowchart
+  boxes) comes in as one figure with its labels, instead of leaving "GDP per
+  capita" loose before the caption;
+- a **display equation** comes in as a crop of the page, exactly as printed —
+  including one set in the body font (books made in InDesign or Word),
+  recognized by its shape: Greek letters, signs, subscripts and superscripts.
+  The "Equation 4-1." caption stays as text;
+- a **scanned book with hidden text** (the page is a photo with the file's
+  OCR underneath): programs, tables and screenshots come in as crops of the
+  page, exactly as printed, with the paper background cleaned. The hidden
+  text still counts for search and reading aloud.
 
 A caption touching the figure gets its own style, and the image height is
 limited so it does not push the text off the screen — one click opens it at

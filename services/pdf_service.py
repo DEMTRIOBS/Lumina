@@ -8,6 +8,7 @@ import threading
 import fitz
 
 from configuracoes import PASTA_CAPAS
+from core.texto import consertar_codificacao
 
 _RE_ESPACOS = re.compile(r"\s+")
 
@@ -598,6 +599,9 @@ class PDFService:
                     info["autor"] = _RE_ESPACOS.sub(" ", autor)[:80]
         except Exception as erro:
             print(f"[PDFService] Metadados indisponiveis: {erro}")
+        # Acentos estragados por quem fez o arquivo ("HistÃ³rias").
+        info["titulo"] = consertar_codificacao(info["titulo"])
+        info["autor"] = consertar_codificacao(info["autor"])
         return info
 
     # ------------------------------------------------------------------- capa

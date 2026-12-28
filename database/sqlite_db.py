@@ -265,7 +265,93 @@ def inicializar_banco():
         except sqlite3.Error:
             pass
         _migrar_categorias(cursor)
+        _corrigir_dias_impossiveis(cursor)
+        _consertar_acentos_dos_titulos(cursor)
     _migrar_json_legado()
+
+
+def _consertar_acentos_dos_titulos(cursor):
+    """Titulo e autor importados com acentos estragados pelo arquivo
+    ("HistÃ³rias" -> "Histórias"). Roda a cada abertura e so grava quem muda;
+    um titulo que a pessoa digitou certo volta igual (core/texto.py)."""
+    from core.texto import consertar_codificacao
+    try:
+        linhas = cursor.execute("SELECT id_livro, titulo, autor FROM livros").fetchall()
+    except sqlite3.Error:
+        return 0
+    consertados = 0
+    for id_livro, titulo, autor in linhas:
+        novo_titulo, novo_autor = consertar_codificacao(titulo), consertar_codificacao(autor)
+        if (novo_titulo, novo_autor) != (titulo, autor):
+            try:
+                cursor.execute("UPDATE livros SET titulo = ?, autor = ? WHERE id_livro = ?",
+                               (novo_titulo, novo_autor, id_livro))
+                consertados += 1
+            except sqlite3.Error:
+                pass
+    return consertados
+
+
+# Mais que isto num dia, num livro so, nao e leitura: desde a 2.6 o tempo
+# parado (mais de 5 min sem tocar no teclado ou no mouse) nao conta, e 16 h
+# seguidas mexendo no livro nao acontecem. Antes disso, um livro esquecido
+# aberto somava dias inteiros (houve registro de 147 h num unico dia).
+# Mesmo teto do ritmo de leitura (services/ritmo_leitura.py).
+SEGUNDOS_MAXIMOS_DIA = 16 * 3600
+# Sem nenhum dia confiavel para medir: ~300 palavras por pagina a ~200 por
+# minuto, o ritmo padrao do rodape.
+_SEGUNDOS_POR_PAGINA_PADRAO = 90
+_MINIMO_DIAS_PARA_MEDIANA = 3
+
+
+def _corrigir_dias_impossiveis(cursor):
+    """Dia impossivel do diario de leitura vira o tempo que a PROPRIA pessoa
+    leva para ler aquelas paginas, e o total do livro perde a diferenca.
+
+    O tempo verdadeiro daquele dia nao existe em lugar nenhum; o melhor
+    palpite e o ritmo medido nos outros dias: a mediana de segundos por
+    pagina do proprio livro (com 3 dias ou mais), senao a de todos os livros,
+    senao 90 s por pagina. Dia sem pagina avancada fica com zero. Roda a cada
+    abertura, mas so acha algo uma vez: o dia corrigido fica abaixo do teto.
+    """
+    try:
+        ruins = cursor.execute(
+            "SELECT data, id_livro, segundos, paginas FROM leitura_diaria WHERE segundos > ?",
+            (SEGUNDOS_MAXIMOS_DIA,)).fetchall()
+        if not ruins:
+            return 0
+        bons = cursor.execute(
+            "SELECT id_livro, segundos, paginas FROM leitura_diaria "
+            "WHERE segundos BETWEEN 60 AND ? AND paginas > 0",
+            (SEGUNDOS_MAXIMOS_DIA,)).fetchall()
+    except sqlite3.Error:
+        return 0
+    import statistics
+    por_livro, todos = {}, []
+    for id_livro, segundos, paginas in bons:
+        ritmo = segundos / paginas
+        por_livro.setdefault(id_livro, []).append(ritmo)
+        todos.append(ritmo)
+    if len(todos) >= _MINIMO_DIAS_PARA_MEDIANA:
+        geral = statistics.median(todos)
+    else:
+        geral = _SEGUNDOS_POR_PAGINA_PADRAO
+    corrigidos = 0
+    for data, id_livro, segundos, paginas in ruins:
+        do_livro = por_livro.get(id_livro, [])
+        ritmo = (statistics.median(do_livro)
+                 if len(do_livro) >= _MINIMO_DIAS_PARA_MEDIANA else geral)
+        novo = int(min(SEGUNDOS_MAXIMOS_DIA, max(0, paginas or 0) * ritmo))
+        try:
+            cursor.execute("UPDATE leitura_diaria SET segundos = ? WHERE data = ? AND id_livro = ?",
+                           (novo, data, id_livro))
+            cursor.execute("UPDATE livros SET segundos_lidos = "
+                           "MAX(0, COALESCE(segundos_lidos, 0) - ?) WHERE id_livro = ?",
+                           (int(segundos) - novo, id_livro))
+            corrigidos += 1
+        except sqlite3.Error:
+            pass
+    return corrigidos
 
 
 def _migrar_categorias(cursor):

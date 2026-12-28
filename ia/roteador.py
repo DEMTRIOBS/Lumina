@@ -73,6 +73,40 @@ BLOCOS_PARA_MOSTRAR = 4
 
 FRASE_SEM_RESPOSTA = "Não encontrei essa informação neste livro."
 
+# Busca por sentido (ver `termos_de_busca`): so entra quando medida com
+# tools/avaliar_assistente.py --reescrever mostrar ganho.
+REESCREVER_PERGUNTA = False
+
+_PROMPT_TERMOS = (
+    "Você ajuda a procurar um assunto dentro de um livro. Escreva de 3 a 8 "
+    "palavras-chave que o livro provavelmente usa para explicar o assunto da "
+    "pergunta, incluindo os termos técnicos (em português e, se houver, o nome "
+    "original em inglês). Responda só com as palavras, separadas por vírgula, "
+    "sem explicar.\nPergunta: {pergunta}\nPalavras-chave:")
+
+
+def termos_de_busca(cliente, pergunta):
+    """Palavras que o LIVRO usaria para a pergunta do leitor, pela IA local.
+
+    A pergunta vem com as palavras de quem le ("como tirar as linhas
+    repetidas?"); o livro usa as dele ("DISTINCT", "registros duplicados").
+    Medido com tools/avaliar_assistente.py: metade das perguntas assim nao
+    achava o trecho, porque a palavra do leitor nem existe no livro. A IA so
+    SUGERE onde procurar: quem responde continua sendo o trecho do livro, com
+    o Guardiao e o Verificador de sempre. Devolve [] se nao houver o que usar.
+    """
+    try:
+        bruto = cliente._call(_PROMPT_TERMOS.format(pergunta=pergunta.strip()),
+                              limite=48, temperatura=0.0)
+    except Exception:
+        return []
+    termos = []
+    for pedaco in re.split(r"[,;\n]+", bruto or ""):
+        pedaco = re.sub(r"^[\s\-\*\d.)]+", "", pedaco).strip(" .:\"'")
+        if 2 <= len(pedaco) <= 40 and pedaco.lower() not in (t.lower() for t in termos):
+            termos.append(pedaco)
+    return termos[:8]
+
 
 def _sem_acento(texto):
     import unicodedata

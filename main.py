@@ -202,6 +202,11 @@ class App(ctk.CTk, _MixinDnD):
         # nenhuma aqui. So importa o modulo se for o caso (custa na abertura).
         if self.banco_config.obter_bool("celular_ligado", False):
             self.after(1200, self._religar_celular)
+        # Atualizacao: alguns segundos depois de abrir, para a consulta de
+        # rede nao competir com o carregamento do livro. (Da 2.6 a 2.10 esta
+        # linha ficou por engano dentro de _religar_celular: sem o leitor de
+        # celular ligado, o Lumina nunca procurava versao nova sozinho.)
+        self.after(5000, self._verificar_atualizacao)
 
     def _religar_celular(self):
         try:
@@ -211,22 +216,36 @@ class App(ctk.CTk, _MixinDnD):
                 celular.faixa_da_internet(self)
         except Exception as erro:
             print(f"[App] Leitor de celular nao religou: {erro}")
-        # Atualizacao: alguns segundos depois de abrir, para a consulta de
-        # rede nao competir com o carregamento do livro.
-        self.after(5000, self._verificar_atualizacao)
+
+    # A verificacao rodava so na abertura: quem deixa o Lumina aberto por dias
+    # (ele vive ao lado de outras janelas) ficava semanas sem ver versao nova.
+    # Agora ela e reagendada de hora em hora; `deve_verificar` continua
+    # deixando passar no maximo uma consulta de rede por dia.
+    _REVER_ATUALIZACAO_MS = 60 * 60 * 1000
 
     def _verificar_atualizacao(self):
         try:
             from services import atualizacao
             from ui.modais import Modais
 
+            def mostrar(novidade):
+                # Uma faixa so: a de ontem, ainda aberta, da lugar a de hoje.
+                anterior = getattr(self, "_faixa_atualizacao", None)
+                if C._existe(anterior):
+                    anterior.destroy()
+                self._faixa_atualizacao = Modais.faixa_atualizacao(self, novidade)
+
             def encontrou(novidade):
                 # Chega na thread de rede: a faixa e montada na thread do Tk.
-                C.na_ui(lambda: Modais.faixa_atualizacao(self, novidade), self)
+                C.na_ui(lambda: mostrar(novidade), self)
 
             atualizacao.verificacao_automatica(self.banco_config, encontrou)
         except Exception as erro:
             print(f"[App] Verificacao de atualizacao falhou: {erro}")
+        try:
+            self.after(self._REVER_ATUALIZACAO_MS, self._verificar_atualizacao)
+        except Exception:
+            pass
 
     def _chamado_por_outra_copia(self, arquivos):
         """Outra copia foi aberta: esta vem para a frente e abre o que veio."""

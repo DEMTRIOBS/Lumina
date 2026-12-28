@@ -1,5 +1,73 @@
 # Changelog
 
+## 2.11 — 2026-12-28
+
+### Livro técnico (PDF feito no InDesign ou no Word)
+Medido com `tools/verificar_motor.py` em todos os livros da estante, antes e
+depois. No "Mãos à Obra: Aprendizado de Máquina" os sinais de defeito caíram
+de 375 para 70; nos outros livros nada mudou. As regras valem para qualquer
+livro que entrar, não só para esse.
+- **Rodapé com o número da página e o nome do capítulo** ("110 | Capítulo 4:
+  Treinando Modelos") não aparece mais no meio do texto. Ele escapava porque
+  o nome muda a cada capítulo; agora o que denuncia o rodapé é o número da
+  página, conferido com as páginas vizinhas. Estava em 521 das 577 páginas
+  desse livro.
+- **Listas com bolinha dobrada** ("••", a bolinha composta em duas fontes)
+  viram listas de verdade, um item por linha, em vez de um parágrafo só.
+- **Equação composta na fonte do texto** entra como recorte da página,
+  exatamente como impressa; antes saía partida em título, notas soltas e
+  parágrafo. É reconhecida pela forma (letras gregas, índices e expoentes,
+  variáveis em itálico), nunca em linha de programa nem em item de lista. A
+  legenda "Equação 4-1." continua sendo texto; o número do passo ("1.",
+  "2.") e o limite do somatório entram no recorte.
+- **Nomes escritos por cima dos gráficos** ("PIB per capita", "Satisfação de
+  vida", os países) entram na figura em vez de soltos antes da legenda (92
+  das 200 figuras do livro). Continuam valendo para a busca e a leitura em
+  voz alta.
+- A figura com moldura não aparece mais duas vezes seguidas.
+- Caracteres de controle (um deles abria cada nota de rodapé) não aparecem
+  mais como quadradinhos.
+- **Acentos estragados pelo arquivo** ("HistÃ³rias" em vez de "Histórias")
+  são consertados no título, no autor e no texto. Corrigido o título do
+  volume 9 de Lord of the Mysteries; nenhum texto certo da biblioteca muda.
+
+### Livro escaneado com texto escondido (OCR do próprio arquivo)
+Medido no "Introdução à Programação com Python", página foto com texto
+invisível por baixo: os sinais de defeito caíram de 211 para 16 (quase todos
+os que sobram são erros do OCR do próprio arquivo). Vale para qualquer
+livro escaneado desse tipo.
+- **Programas, tabelas e telas** aparecem como recorte da página, do jeito
+  que foram impressos, em vez de linhas embaralhadas com as letras trocadas
+  pelo OCR ("tf" no lugar de "if"). O programa inteiro vira um recorte só;
+  a frase do texto que fica ao lado continua sendo texto. A tabela que
+  continua na página seguinte, sem legenda, também é reconhecida. Telas e
+  desenhos são achados pela legenda ("Figura 2.3").
+- **Cabeçalho e número da página** não aparecem mais no meio do texto. A
+  sujeira do papel (pontinhos) não esconde mais o cabeçalho.
+- **Recortes sem a sombra do verso:** o fundo do papel fica branco e a tinta
+  da outra face da folha some.
+- O texto continua valendo para a busca e a leitura em voz alta. Letras que o
+  OCR do arquivo errou ou perdeu na dobra da página não têm como ser
+  recuperadas sem refazer o OCR.
+
+### Outros consertos
+- **Páginas de cabeça para baixo no arquivo** (giradas pelo PDF, como as
+  últimas do livro de Python) eram lidas de trás para frente. Agora saem na
+  ordem certa, em qualquer livro.
+- **Aviso de versão nova:** da 2.6 à 2.10, o Lumina só procurava atualização
+  sozinho se o leitor de celular estivesse ligado. E, mesmo com ele, só ao
+  abrir: quem deixa o Lumina aberto por dias não via a versão nova. Agora ele
+  procura uma vez por dia, com ou sem celular e também com o programa aberto.
+- **Dias de leitura impossíveis:** versões antes da 2.6 somavam o tempo do
+  livro esquecido aberto (houve um dia de 147 horas). O dia com mais de 16
+  horas passa a valer o tempo que você costuma levar para ler aquelas
+  páginas, e o total do livro perde a diferença. O cartão do livro e as
+  Estatísticas param de mostrar horas que não existiram.
+- **Ferramenta de medição do assistente:** a opção `--reescrever` mede a busca
+  com palavras sugeridas pela IA local. Medida e deixada desligada no
+  programa: ganhou pouco (de 49% para 56% nas perguntas de leitor) e dobrou os
+  trechos sem relação mostrados para perguntas de fora do livro.
+
 ## 2.10 — 2026-12-28
 
 ### Assistente de estudo

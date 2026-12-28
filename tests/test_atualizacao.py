@@ -287,5 +287,45 @@ class TestScripts(unittest.TestCase):
             at.aplicar(os.path.join(tempfile.mkdtemp(), "Lumina.exe"), "portatil")
 
 
+class TestAgendamentoNaJanela(unittest.TestCase):
+    """main.py: quem marca a verificacao. Lido como codigo (ast), sem abrir
+    janela: da 2.6 a 2.10 a linha ficou dentro de `_religar_celular` e, sem o
+    leitor de celular ligado, o Lumina nunca procurava versao nova; e mesmo
+    com ele, so procurava na abertura (o app fica aberto por dias)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import ast
+        raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(raiz, "main.py"), encoding="utf-8") as arquivo:
+            arvore = ast.parse(arquivo.read())
+        cls.metodos = {no.name: no for no in ast.walk(arvore)
+                       if isinstance(no, ast.FunctionDef)}
+
+    def _agenda_verificacao(self, nome):
+        import ast
+        for no in ast.walk(self.metodos[nome]):
+            if (isinstance(no, ast.Call) and isinstance(no.func, ast.Attribute)
+                    and no.func.attr == "after"
+                    and any(isinstance(a, ast.Attribute) and a.attr == "_verificar_atualizacao"
+                            for a in no.args)):
+                return True
+        return False
+
+    def test_nao_depende_do_celular(self):
+        self.assertFalse(self._agenda_verificacao("_religar_celular"))
+        quem_agenda = [nome for nome in self.metodos
+                       if nome != "_verificar_atualizacao" and self._agenda_verificacao(nome)]
+        self.assertEqual(len(quem_agenda), 1, quem_agenda)
+        # Fora de qualquer `if`: vale para todo mundo, com ou sem celular.
+        import ast
+        for no in ast.walk(self.metodos[quem_agenda[0]]):
+            if isinstance(no, ast.If):
+                self.assertNotIn("_verificar_atualizacao", ast.unparse(no))
+
+    def test_reagenda_com_o_app_aberto(self):
+        self.assertTrue(self._agenda_verificacao("_verificar_atualizacao"))
+
+
 if __name__ == "__main__":
     unittest.main()
