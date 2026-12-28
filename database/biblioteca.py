@@ -457,6 +457,27 @@ class BancoBiblioteca:
                          (int(inicio_char), int(fim_char),
                           (trecho or "")[:self.LIMITE_TRECHO], int(id_grifo)))
 
+    def fotografar_grifo(self, id_grifo):
+        """O grifo e o cartao de revisao dele, para `restaurar_grifo`."""
+        with conexao() as conn:
+            return {tabela: [dict(linha) for linha in conn.execute(
+                        f"SELECT * FROM {tabela} WHERE id_grifo = ?", (int(id_grifo),))]
+                    for tabela in ("grifos", "cartoes_revisao")}
+
+    def restaurar_grifo(self, foto) -> bool:
+        """Desfaz a remocao com os MESMOS ids: criado de novo, o grifo voltava
+        com um cartao zerado e o historico de acertos se perdia."""
+        if not foto or not foto.get("grifos"):
+            return False
+        with conexao() as conn:
+            for tabela in ("grifos", "cartoes_revisao"):
+                for linha in foto[tabela]:
+                    campos = ", ".join(linha)
+                    marcas = ", ".join("?" * len(linha))
+                    conn.execute(f"INSERT OR IGNORE INTO {tabela} ({campos}) VALUES ({marcas})",
+                                 tuple(linha.values()))
+        return True
+
     def remover_grifo_por_id(self, id_grifo):
         with conexao() as conn:
             conn.execute("DELETE FROM grifos WHERE id_grifo = ?", (int(id_grifo),))

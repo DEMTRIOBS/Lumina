@@ -1,5 +1,75 @@
 # Changelog
 
+## 2.12 — 2026-12-28
+
+### Celular: nada mais se perde
+- **Livros baixados não somem** quando a internet cai no meio de uma resposta.
+  Antes a estante parecia vazia e tudo o que estava baixado era apagado.
+- **Olhar o celular não volta mais a página do computador.** Só virar a página
+  no celular muda a posição.
+- O livro baixado abre, sem o computador, na última página lida (antes voltava
+  à página do dia do download), e a leitura feita sem o computador não perde
+  mais para um livro que só ficou aberto nele.
+- Marcador, grifo ou nota feitos sem o computador ficam guardados se ele
+  estiver ocupado ou com o disco desconectado, em vez de serem descartados.
+  O grifo é conferido pelas palavras, não só pela posição.
+- Editar uma nota no celular não apaga mais a versão mais nova do computador:
+  as duas ficam.
+- Com o mesmo livro aberto no computador, ele avisa em que página o celular
+  está e oferece ir para lá.
+- O QR code acompanha a troca de rede, e o endereço da internet que cai volta
+  sozinho. Download que falha no meio tenta de novo antes de desistir.
+
+### Abrir livros mais rápido
+- Com o programa parado, o Lumina deixa os livros da estante preparados, em
+  segundo plano e com prioridade baixa. A primeira abertura de um livro
+  escaneado caiu de 2,3 s para 0,8 s, e a de um EPUB grande, de 1,2 s para
+  0,6 s.
+- EPUB com fonte que não podia ser convertida ("Trilogia das Almas") agora é
+  preparado como os outros. A cópia guarda as letras certas das ligaduras e
+  os hifens que só existem para quebrar a linha.
+- Estante com centenas de livros aparece logo e se completa aos poucos: com
+  315 livros, 0,9 s em vez de mais de 9 s de janela parada.
+
+### Busca e assistente
+- A busca acha **palavra partida no fim da linha** ("progra-/mação"), palavra
+  com ligadura ("ﬁltro"), palavra sem acento e trechos curtos, como títulos de
+  parte.
+- **Livro escaneado:** a busca e o assistente passam a ver o livro inteiro.
+  Antes o índice ficava para sempre só com as páginas reconhecidas nos
+  primeiros segundos.
+- "O que é IA?" e "O que é o for?" encontram resposta: siglas e palavras de
+  código curtas eram ignoradas.
+- "Como resolver uma equação?" procura primeiro no livro, e uma pergunta com
+  assunto próprio não arrasta mais o assunto da anterior.
+- A IA local de 1B ou 1,5B continua escolhida depois de reabrir o programa.
+
+### Leitura no computador
+- Com o cursor no texto, PageDown e as setas não pulam mais trechos sem ler.
+- Duas folhas: teclas, grifos, figuras e notas funcionam também na da direita.
+- Clicar num resultado da busca leva ao trecho, não só à página.
+- Ctrl+Z num grifo removido devolve também o cartão de revisão, com o
+  histórico. Abrir duas vezes a nota da mesma página não perde mais texto.
+- O teclado volta a funcionar depois de fechar o painel ou apertar F11.
+- Trocar o modo de exibição mantém o lugar da leitura.
+- Rolagem automática e leitura em voz alta contam como tempo de leitura.
+- Dá para perguntar ao assistente sobre um termo curto selecionado.
+
+### Texto dos livros
+- **Livro escaneado:** a parte recuada de um programa entra no recorte, e os
+  pedaços da mesma linha não saem mais embaralhados. No "Python para análise
+  de dados" os sinais de defeito caíram de 38 para 14.
+- Frase que continua numa linha centralizada não é mais partida (de 191 para
+  151 sinais nos nove volumes de Lord of the Mysteries).
+
+### Por dentro
+- **Registro de erros** em Configurações › Sobre: o que der errado fica
+  anotado num arquivo, só neste computador.
+- Vários livros abertos de uma vez pelo Windows não abrem mais vários Luminas.
+- Fechar o livro ou o programa encerra mesmo o reconhecimento de texto.
+- Preferência ou resposta de revisão que não pôde ser gravada não se perde em
+  silêncio.
+
 ## 2.11 — 2026-12-28
 
 ### Livro técnico (PDF feito no InDesign ou no Word)

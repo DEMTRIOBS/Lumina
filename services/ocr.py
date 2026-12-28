@@ -272,6 +272,7 @@ def reconhecer_livro(caminho, primeira=0):
 
 
 _processos_ocr = {}
+_jobs_ocr = {}              # caminho -> alca do job (core/processos.py)
 
 
 def reconhecer_em_segundo_plano(caminho, primeira=0, reiniciar=False):
@@ -289,10 +290,8 @@ def reconhecer_em_segundo_plano(caminho, primeira=0, reiniciar=False):
     if anterior is not None and anterior.poll() is None:
         if not reiniciar:
             return
-        try:
-            anterior.terminate()
-        except Exception:
-            pass
+        from core.processos import encerrar
+        encerrar(anterior, _jobs_ocr.pop(caminho, None))
     if getattr(sys, "frozen", False):
         comando = [sys.executable, "--ocr-livro", caminho, str(int(primeira))]
     else:
@@ -303,7 +302,8 @@ def reconhecer_em_segundo_plano(caminho, primeira=0, reiniciar=False):
     sem_janela = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     prioridade_baixa = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
     try:
-        _processos_ocr[caminho] = subprocess.Popen(
+        from core.processos import abrir
+        _processos_ocr[caminho], _jobs_ocr[caminho] = abrir(
             comando, env=ambiente, creationflags=sem_janela | prioridade_baixa)
     except Exception as erro:
         print(f"[OCR] Nao foi possivel iniciar o reconhecimento de fundo: {erro}")
@@ -317,12 +317,9 @@ def em_andamento(caminho) -> bool:
 
 def encerrar_processos():
     """Para os reconhecimentos de fundo (ao fechar o programa)."""
-    for processo in list(_processos_ocr.values()):
-        try:
-            if processo.poll() is None:
-                processo.terminate()
-        except Exception:
-            pass
+    from core.processos import encerrar
+    for caminho, processo in list(_processos_ocr.items()):
+        encerrar(processo, _jobs_ocr.pop(caminho, None))
     _processos_ocr.clear()
 
 
@@ -447,6 +444,26 @@ def _medianiz(segmentos, largura_pagina):
     return x if base > topo else None
 
 
+def _por_fileiras(segmentos) -> list:
+    """Segmentos de cima para baixo e, na mesma linha impressa, da esquerda
+    para a direita.
+
+    O topo de cada pedaco da linha oscila com as letras que ele tem: por um
+    decimo de ponto, "e capaz de aplicar" vinha ANTES de "A funcao".
+    """
+    fileiras = []
+    for s in sorted(segmentos, key=lambda s: (s["bbox"][1], s["bbox"][0])):
+        caixa = s["bbox"]
+        ultima = fileiras[-1][0]["bbox"] if fileiras else None
+        if ultima is not None:
+            comum = min(caixa[3], ultima[3]) - max(caixa[1], ultima[1])
+            if comum >= min(caixa[3] - caixa[1], ultima[3] - ultima[1]) * 0.6:
+                fileiras[-1].append(s)
+                continue
+        fileiras.append([s])
+    return [s for f in fileiras for s in sorted(f, key=lambda s: s["bbox"][0])]
+
+
 def _em_ordem_de_leitura(segmentos, largura_pagina) -> list:
     """Grupos de segmentos (cada grupo de uma coluna so) na ordem de leitura.
 
@@ -454,7 +471,7 @@ def _em_ordem_de_leitura(segmentos, largura_pagina) -> list:
     larga com legenda) corta a pagina em faixas; dentro de cada faixa le-se a
     coluna da esquerda inteira e depois a da direita.
     """
-    por_altura = sorted(segmentos, key=lambda s: (s["bbox"][1], s["bbox"][0]))
+    por_altura = _por_fileiras(segmentos)
     x = _medianiz(segmentos, largura_pagina)
     if x is None:
         return [por_altura]

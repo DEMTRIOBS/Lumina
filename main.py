@@ -5,6 +5,7 @@ O foco do aplicativo e ocupar meia tela ao lado de outra janela de trabalho.
 Por isso a janela sabe se encaixar sozinha, ficar sempre visivel e virar uma
 coluna estreita, tudo por teclado.
 """
+import os
 import sys
 
 # Processo auxiliar: paginar um EPUB e sair, sem janela (ver
@@ -18,6 +19,20 @@ if __name__ == "__main__" and len(sys.argv) >= 4 and sys.argv[1] == "--paginar-e
         pass
     from services.pdf_service import converter_epub
     converter_epub(sys.argv[2], sys.argv[3])
+    from services.preparo import analisar
+    analisar([sys.argv[3]])
+    sys.exit(0)
+
+# Processo auxiliar: analisar os livros da estante com o computador livre
+# (ver services/preparo.py).
+if __name__ == "__main__" and len(sys.argv) >= 2 and sys.argv[1] == "--analisar-livros":
+    try:
+        import pyi_splash
+        pyi_splash.close()
+    except Exception:
+        pass
+    from services.preparo import analisar_estante
+    analisar_estante()
     sys.exit(0)
 
 # Processo auxiliar: reconhecer (OCR) um livro escaneado inteiro para o cache
@@ -207,6 +222,13 @@ class App(ctk.CTk, _MixinDnD):
         # linha ficou por engano dentro de _religar_celular: sem o leitor de
         # celular ligado, o Lumina nunca procurava versao nova sozinho.)
         self.after(5000, self._verificar_atualizacao)
+        self.after(15000, self._preparar_livros)
+
+    def _preparar_livros(self):
+        """Deixa a estante pronta para abrir rapido, em segundo plano."""
+        from services import preparo
+        preparo.preparar_estante([l.get("caminho_pdf") or ""
+                                  for l in self.banco.obter_estante()])
 
     def _religar_celular(self):
         try:
@@ -283,7 +305,6 @@ class App(ctk.CTk, _MixinDnD):
 
     def _registrar_arquivo(self, caminho, avisar=True):
         """Garante o livro na estante. Devolve o id (ou None se nao deu)."""
-        import os
         caminho = os.path.abspath(caminho)
         if not os.path.exists(caminho):
             if avisar:
@@ -317,8 +338,6 @@ class App(ctk.CTk, _MixinDnD):
         A base v1 guardava so o caminho do arquivo, entao esses livros
         apareceriam sem nome nenhum na estante nova.
         """
-        import os
-
         # Sem titulo, sem capa valida ou sem contagem de paginas: livros
         # vindos da v1 tem titulo (o nome do arquivo) mas nada mais.
         pendentes = [l for l in self.banco.obter_estante()
@@ -864,14 +883,20 @@ def main():
     # so vem para a frente) e esta copia termina aqui, antes de criar janela.
     try:
         from core import instancia
-        if instancia.entregar([a for a in sys.argv[1:] if eh_livro(a)]):
+        if instancia.entregar_ou_assumir([a for a in sys.argv[1:] if eh_livro(a)]):
             _fechar_splash_do_executavel()
             return
     except Exception as erro:
         print(f"[App] Instancia unica indisponivel: {erro}")
+    # Sem console no .exe, erro nenhum deixava rastro (ver core/registro.py).
+    from core import registro
+    registro.ligar()
+    registro.anotar(f"--- {APP_NOME} {APP_VERSAO} aberto")
     ctk.set_appearance_mode("Dark")
     ctk.set_default_color_theme("dark-blue")
-    App().mainloop()
+    app = App()
+    registro.ligar(app)
+    app.mainloop()
 
 
 if __name__ == "__main__":

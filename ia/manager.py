@@ -64,6 +64,13 @@ class AIManager:
     def __init__(self, banco_config):
         self.config = banco_config
         self.offline = OfflineAssistant()
+        # A escolha do modelo so chegava ao motor quando Configuracoes era
+        # aberta: ao reiniciar, quem usava o modelo maior ficava sem IA local.
+        try:
+            from ia import local
+            local.definir_modelo(banco_config.obter("ia_modelo", "0.5b"))
+        except Exception as erro:
+            print(f"[IA] Modelo local escolhido: {erro}")
         self._descoberta = None
         self._descoberto_em = 0.0
 

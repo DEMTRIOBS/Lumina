@@ -175,6 +175,26 @@ _RECUSAS = {
 }
 
 
+def _reencontrar(texto, inicio, fim, trecho):
+    """Lugar de um grifo feito SEM o computador, conferido pelas palavras.
+
+    Entre baixar o livro e enviar o grifo, o Lumina pode ter passado a montar
+    a pagina de outro jeito: a posicao cairia em outra frase.
+    """
+    if not isinstance(trecho, str):
+        return inicio, fim
+    palavras = trecho.replace(_MARCA_IMAGEM, " ").split()
+    if not palavras or " ".join(texto[inicio:fim].replace(_MARCA_IMAGEM, " ").split())\
+            .startswith(" ".join(palavras)):
+        return inicio, fim
+    vao = r"[\s" + re.escape(_MARCA_IMAGEM) + "]+"
+    achados = list(re.finditer(vao.join(map(re.escape, palavras)), texto))
+    if not achados:
+        raise ErroServidor(409, "O trecho grifado não foi encontrado nesta página.")
+    perto = min(achados, key=lambda a: abs(a.start() - inicio))
+    return perto.start(), perto.end()
+
+
 class ErroServidor(Exception):
     """Falha com mensagem pronta para o usuario (vai no JSON `erro`)."""
 
@@ -1196,7 +1216,9 @@ class ServidorCelular:
             raise ErroServidor(404, "Este livro não está mais na biblioteca.")
         caminho = livro.get("caminho_pdf") or ""
         if not caminho or not os.path.isfile(caminho):
-            raise ErroServidor(404, "O arquivo deste livro não foi encontrado no computador "
+            # 503 e nao 404: o disco pode voltar, e o celular guarda na fila o
+            # que foi grifado ate la (404 = "nao existe mais", descarta).
+            raise ErroServidor(503, "O arquivo deste livro não foi encontrado no computador "
                                     "(foi movido, renomeado ou está num disco desconectado).")
 
         from configuracoes import RENDERIZACOES, preset_render
@@ -1470,6 +1492,7 @@ class ServidorCelular:
             dados = json.loads(corpo.decode("utf-8") or "{}")
             pagina = int(dados["pagina"])
             segundos = int(dados.get("segundos") or 0)
+            base = dados.get("base")
         except (ValueError, KeyError, TypeError, UnicodeDecodeError):
             raise ErroServidor(400, "Posição de leitura inválida.") from None
         banco = self._banco()
@@ -1484,6 +1507,11 @@ class ServidorCelular:
         pagina = max(0, pagina)
         if total > 0:
             pagina = min(pagina, total - 1)
+        # `base`: a pagina do computador que o celular conhecia. Igual a dele,
+        # ninguem virou pagina no celular: entra so o tempo -- antes, olhar o
+        # telefone devolvia o livro do computador para a pagina antiga.
+        if base is not None and base == pagina:
+            pagina = int(livro.get("pagina_atual") or 0)
         mudou = pagina != int(livro.get("pagina_atual") or 0)
         if mudou:
             # definir_pagina e o mesmo caminho do leitor do computador: zera a
@@ -1685,6 +1713,7 @@ class ServidorCelular:
                                             "não há texto para grifar.")
                 _itens, texto = _mapa_canonico(aberto.motor, aberto.motor.pagina(pagina).blocos)
             inicio, fim = max(0, inicio), min(fim, len(texto))
+            inicio, fim = _reencontrar(texto, inicio, fim, dados.get("trecho"))
             # Espaco e quebra de linha nas pontas da selecao nao sao grifo.
             while inicio < fim and (texto[inicio].isspace() or texto[inicio] == _MARCA_IMAGEM):
                 inicio += 1

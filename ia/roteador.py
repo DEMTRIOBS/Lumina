@@ -130,8 +130,7 @@ _RE_GERAL = re.compile(
     # manage.py migrate?", "o que e um node?") e assunto do livro.
     r"(?:^|\n)\s*\$?\s*(?:python\s+)?(?:pip|npm|yarn|cargo|rustc|docker|git|"
     r"manage\.py|django-admin|composer|gradle|maven)\s+\S|"
-    r"\b(?:rodei|executei|rodando|executando|digitei)\b|"
-    r"\bcomo (?:resolv|corrig|conserta|arrum))", re.IGNORECASE)
+    r"\b(?:rodei|executei|rodando|executando|digitei)\b)", re.IGNORECASE)
 
 # Marcas de que a pergunta e SOBRE o livro aberto.
 _RE_LIVRO = re.compile(
@@ -307,6 +306,9 @@ _RE_CONTINUACAO = re.compile(
     r"^\s*(e\b|mas\b|ent[aã]o\b|ai\b|a[ií]\b|tamb[eé]m\b|por qu[eê]|"
     r"como assim|tem exemplo|d[aá] um exemplo|explica melhor|e o\b|e a\b)",
     re.IGNORECASE)
+_RE_ESTE_LIVRO = re.compile(
+    r"\b(?:n?est[ea]|d?est[ea]|o|do|no|a|da|na)\s+(?:livro|cap[ií]tulo|p[aá]gina|autora?|"
+    r"texto|trecho)\b", re.IGNORECASE)
 _RE_PRONOME = re.compile(
     r"\b(ele|ela|isso|isto|aquilo|esse|essa|este|esta|dele|dela|"
     r"o mesmo|a mesma)\b", re.IGNORECASE)
@@ -369,6 +371,11 @@ class Conversa:
     def precisa_de_contexto(self, pergunta) -> bool:
         texto = (pergunta or "").strip()
         if not texto or not self.trocas:
+            return False
+        # "E o que e polimorfismo?" comeca por conectivo mas TEM assunto: com o
+        # anterior na frente, a busca trazia as paginas do assunto velho.
+        proprio = re.sub(r"\bcomo assim\b|\bd[aá] um\b", " ", texto, flags=re.IGNORECASE)
+        if self.assunto_de(_RE_ESTE_LIVRO.sub(" ", proprio)):
             return False
         # Pergunta curta que comeca por conectivo, ou que usa pronome sem
         # dizer de quem: os dois casos so fazem sentido com o que veio antes.

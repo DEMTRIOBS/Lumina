@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import unicodedata
 import threading
 
 import fitz
@@ -208,6 +209,12 @@ def veio_de_epub(doc) -> bool:
 # com o texto do EPUB) e gravadas DENTRO do PDF, no campo `keywords`.
 _LIGADURAS_PADRAO = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi",
                      "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st", "‑": "-"}
+# Versalete das fontes da Adobe: letra pequena em codigo proprio (U+F761 e
+# "a", U+F7E0 e "à"). O "÷" (U+F7F7) nao tem versalete.
+_LIGADURAS_PADRAO.update({chr(0xF700 + ord(c)): c for c in "abcdefghijklmnopqrstuvwxyz"
+                          "àáâãäåæçèéêëìíîïðñòóôõöøùúûüýþ"})
+_TABELA_LIGADURAS = str.maketrans({c: t for c, t in _LIGADURAS_PADRAO.items()
+                                   if c != "\u2011"})
 _MARCA_LIGADURAS = "lumina-ligaduras:"
 # Prefixo, na tabela gravada, da troca que so vale no meio de palavra.
 _MEIO_DE_PALAVRA = "meio:"
@@ -274,6 +281,40 @@ def _descobrir_ligaduras(epub, pdf):
     return tabela
 
 
+_HIFENS = "-\u00ad\u2010\u2011"
+# Palavra com o hifen que a copia paginada grava (U+2011 para todos).
+_PALAVRA_COM_HIFEN = re.compile("[\\w\u2011]*\u2011[\\w\u2011]*")
+
+
+def _descobrir_hifens(epub, pdf):
+    """{palavra como saiu na copia: palavra com os hifens certos}.
+
+    O EPUB distingue o hifen de verdade ("guarda-chuva") do opcional, que so
+    aparece quando a linha quebra ali ("vari\u00ad|aram"). Os dois usam o mesmo
+    desenho, e na copia todos viravam hifen comum: "par\u00e2metros" saia
+    "pa-r\u00e2-me-tros". So entram palavras com hifen opcional.
+    """
+    from collections import Counter, defaultdict
+    vistos = defaultdict(Counter)
+    for numero in range(len(epub)):
+        try:
+            original = epub.load_page(numero).get_text()
+            if "\u00ad" not in original:
+                continue
+            copia = pdf.load_page(numero).get_text()
+        except Exception:
+            continue
+        certos = [c for c in original if c in _HIFENS]
+        if len(certos) != sum(c in _HIFENS for c in copia):
+            continue                    # nao da para casar um a um
+        fila = iter(certos)
+        exato = "".join(next(fila) if c in _HIFENS else c for c in copia)
+        for achado in _PALAVRA_COM_HIFEN.finditer(copia):
+            vistos[achado.group()][exato[achado.start():achado.end()]] += 1
+    escolhas = {errado: opcoes.most_common(1)[0][0] for errado, opcoes in vistos.items()}
+    return {errado: certo for errado, certo in escolhas.items() if "\u00ad" in certo}
+
+
 def tabela_de_texto(doc):
     """Tabela de `str.translate` que conserta o texto de um EPUB paginado.
 
@@ -287,6 +328,7 @@ def tabela_de_texto(doc):
         return tabela
     tabela = None
     meio = None
+    hifens = None
     try:
         meta = doc.metadata or {}
         if meta.get("producer", "").startswith(_PRODUTOR_EPUB):
@@ -299,15 +341,17 @@ def tabela_de_texto(doc):
                 trocas = {k[len(_MEIO_DE_PALAVRA):]: v for k, v in descobertas.items()
                           if k.startswith(_MEIO_DE_PALAVRA)
                           and len(k) == len(_MEIO_DE_PALAVRA) + 1}
+                hifens = descobertas.get("hifens")
                 if trocas:
                     meio = (re.compile("(?<=[a-zà-öø-ÿ])[" + re.escape("".join(trocas)) + "]"),
                             trocas)
             tabela = str.maketrans(mapa)
     except Exception:
-        tabela = meio = None
+        tabela = meio = hifens = None
     try:
         doc._lumina_tabela = tabela
         doc._lumina_meio = meio
+        doc._lumina_hifens = hifens
     except Exception:
         pass
     return tabela
@@ -323,6 +367,10 @@ def consertar_texto(doc, texto, antes=""):
     tabela = tabela_de_texto(doc)
     if not tabela or not texto:
         return texto
+    hifens = getattr(doc, "_lumina_hifens", None)
+    if hifens and "\u2011" in texto:
+        texto = _PALAVRA_COM_HIFEN.sub(
+            lambda achado: hifens.get(achado.group(), achado.group()), texto)
     texto = texto.translate(tabela)
     meio = getattr(doc, "_lumina_meio", None)
     if meio:
@@ -350,6 +398,173 @@ def texto_da_pagina(doc, numero):
     return consertar_texto(doc, texto)
 
 
+# Hifen de fim de linha que PERTENCE a palavra: pronome depois ("usa-|la") ou
+# prefixo que pede hifen antes ("recem-|formado").
+_RE_HIFEN_DE_LINHA = re.compile(r"(\w+)[-\u2010\u2011][ \t\xa0]*\n\s*(\w+)")
+_PRONOMES = frozenset("me te se lhe lhes lo la los las nos vos no na".split())
+_PREFIXOS = frozenset("recém pré pós pró ex vice sem além aquém bem mal guarda "
+                      "auto micro mini anti inter super sub não".split())
+
+
+def texto_corrido(texto):
+    """Texto de pagina pronto para BUSCAR: palavra partida no fim da linha
+    volta inteira e ligadura vira letra.
+
+    "progra-|macao" era guardado como "progra- macao" e "ﬁltro" com a letra
+    colada: quem procurava "programacao" ou "filtro" nao achava a palavra que
+    estava lendo na tela.
+    """
+    texto = (texto or "").translate(_TABELA_LIGADURAS)
+    texto = re.sub("\u00ad[ \t]*\n?", "", texto)
+    if "\n" not in texto:
+        return texto
+
+    def juntar(achado):
+        antes, depois = achado.groups()
+        if not depois[0].islower() or not antes[-1].isalpha():
+            return achado.group()
+        composto = f"{antes}-{depois}"
+        fica = (depois in _PRONOMES or antes.lower() in _PREFIXOS
+                or texto.lower().count(composto.lower()) >= 1)
+        return composto if fica else antes + depois
+    return _RE_HIFEN_DE_LINHA.sub(juntar, texto)
+
+
+def _nome_de_fonte(nome):
+    return "".join(c for c in str(nome).split("+")[-1].lower() if c.isalnum())
+
+
+def _anotar_ligaduras(epub, pdf):
+    """Escreve no PDF que letras cada ligadura representa.
+
+    O MuPDF grava o desenho de "fi" sem dizer que ele vale "fi" (falta a
+    entrada no ToUnicode da fonte), e quem le o texto usa o NUMERO do desenho
+    como letra: na Sabon, "fim" virava "\u00e0m". No EPUB a resposta existe --
+    cada caractere sabe o desenho que o mostra --, entao ela e copiada para a
+    tabela da fonte. So entram desenhos que a tabela nao conhece.
+    """
+    desenhos = {}                       # fonte -> {desenho: texto ou None}
+    for numero in range(len(epub)):
+        try:
+            trechos = epub.load_page(numero).get_texttrace()
+        except Exception:
+            continue
+        for trecho in trechos:
+            mapa = desenhos.setdefault(_nome_de_fonte(trecho["font"]), {})
+            atual, texto = None, ""
+            for codigo, desenho, *_resto in list(trecho["chars"]) + [(0, 0)]:
+                if desenho is not None and desenho < 0:
+                    texto += chr(codigo)        # resto da ligadura
+                    continue
+                if atual and mapa.setdefault(atual, texto) != texto:
+                    mapa[atual] = None          # dois sentidos: nao da para saber
+                atual, texto = desenho, chr(codigo) if codigo > 0 else ""
+    fontes = {}
+    for numero in range(len(pdf)):
+        for fonte in pdf.get_page_fonts(numero):
+            fontes[fonte[0]] = fonte
+    for xref, fonte in fontes.items():
+        tipo, valor = pdf.xref_get_key(xref, "ToUnicode")
+        if fonte[2] != "Type0" or tipo != "xref":
+            continue
+        alvo = int(valor.split()[0])
+        cmap = pdf.xref_stream(alvo).decode("latin-1")
+        conhecidos = set()
+        for miolo in re.findall(r"beginbfrange(.*?)endbfrange", cmap, re.S):
+            for a, b in re.findall(r"<(\w+)>\s*<(\w+)>\s*(?:<\w+>|\[[^\]]*\])", miolo):
+                conhecidos.update(range(int(a, 16), int(b, 16) + 1))
+        for miolo in re.findall(r"beginbfchar(.*?)endbfchar", cmap, re.S):
+            conhecidos.update(int(a, 16) for a in re.findall(r"<(\w+)>\s*<\w+>", miolo))
+        novos = [(d, t) for d, t in sorted(desenhos.get(_nome_de_fonte(fonte[3]), {}).items())
+                 if t and d not in conhecidos and "\ufffd" not in t]
+        if not novos or "endcmap" not in cmap:
+            continue
+        blocos = []
+        for i in range(0, len(novos), 100):
+            parte = novos[i:i + 100]
+            blocos.append(f"{len(parte)} beginbfchar\n" + "".join(
+                f"<{d:04x}> <{t.encode('utf-16-be').hex()}>\n" for d, t in parte)
+                + "endbfchar\n")
+        antes, depois = cmap.rsplit("endcmap", 1)
+        pdf.update_stream(alvo, (antes + "".join(blocos) + "endcmap" + depois).encode("latin-1"))
+
+
+def _gravar_pagina(origem, escritor):
+    """Desenha uma pagina do EPUB no `fitz.DocumentWriter`."""
+    pagina = escritor.begin_page(origem.rect)
+    fitz.mupdf.fz_run_page(origem.this, getattr(pagina, "this", pagina),
+                           fitz.mupdf.FzMatrix(), fitz.mupdf.FzCookie())
+    escritor.end_page()
+
+
+def _refazer_pagina(origem, pdf, indice):
+    """A mesma pagina com as fontes padrao do PDF: cada trecho no lugar e na
+    largura em que estava, e as figuras."""
+    nova = pdf.new_page(indice, width=origem.rect.width, height=origem.rect.height)
+    fontes = {}
+    for bloco in origem.get_text("dict")["blocks"]:
+        if bloco.get("type") == 1:
+            try:
+                nova.insert_image(bloco["bbox"], stream=bloco["image"])
+            except Exception as erro:
+                print(f"[PDFService] figura da pagina {indice + 1}: {erro}")
+            continue
+        for linha in bloco.get("lines", []):
+            for trecho in linha["spans"]:
+                texto = trecho["text"]
+                if not texto.strip():
+                    continue
+                negrito, italico = trecho["flags"] & 16, trecho["flags"] & 2
+                nome = ("tibi" if negrito and italico else "tibo" if negrito
+                        else "tiit" if italico else "tiro")
+                # Fonte inteira, e nao a padrao de 256 letras: nela o
+                # travessao saia como ponto.
+                fonte = fontes.setdefault(nome, fitz.Font(nome))
+                tamanho = trecho["size"]
+                largura = fonte.text_length(texto, fontsize=tamanho)
+                x0, x1 = trecho["bbox"][0], trecho["bbox"][2]
+                origem_texto = fitz.Point(trecho["origin"])
+                ajuste = (x1 - x0) / largura if largura > 0 and x1 > x0 else 1.0
+                escrita = fitz.TextWriter(nova.rect)
+                escrita.append(origem_texto, texto, font=fonte, fontsize=tamanho)
+                escrita.write_text(nova, morph=(origem_texto, fitz.Matrix(ajuste, 1)))
+
+
+def _converter_por_paginas(doc):
+    """PDF do EPUB em que alguma fonte nao pode ser gravada.
+
+    O MuPDF desiste do LIVRO por causa de uma fonte ("substitute font
+    creation is not implemented yet"): 45 paginas de 1927 deixavam a "Trilogia
+    das Almas" sem copia paginada, e cada abertura refazia o livro inteiro.
+    Aqui as paginas boas saem como sempre e so as outras sao refeitas com
+    fonte comum. A numeracao nao muda: posicao e grifos continuam certos.
+    """
+    import io
+    ruins = []
+    for numero in range(len(doc)):
+        try:
+            escritor = fitz.DocumentWriter(io.BytesIO())
+            _gravar_pagina(doc.load_page(numero), escritor)
+            escritor.close()
+        except Exception:
+            ruins.append(numero)
+    if len(ruins) == len(doc):
+        raise RuntimeError("nenhuma pagina do EPUB pode ser gravada como PDF")
+    separadas = set(ruins)
+    memoria = io.BytesIO()
+    escritor = fitz.DocumentWriter(memoria)
+    for numero in range(len(doc)):
+        if numero not in separadas:
+            _gravar_pagina(doc.load_page(numero), escritor)
+    escritor.close()
+    pdf = fitz.open("pdf", memoria.getvalue())
+    for numero in ruins:
+        _refazer_pagina(doc.load_page(numero), pdf, numero)
+    if len(pdf) != len(doc):
+        raise RuntimeError("a conversao por paginas perdeu paginas")
+    return pdf
+
+
 def converter_epub(entrada, saida):
     """Pagina o EPUB e grava como PDF (sumario e metadados preservados).
 
@@ -358,7 +573,14 @@ def converter_epub(entrada, saida):
     import json
     doc = fitz.open(entrada)
     doc.layout(**_LAYOUT_REFLUIVEL)
-    pdf = fitz.open("pdf", doc.convert_to_pdf())
+    try:
+        pdf = fitz.open("pdf", doc.convert_to_pdf())
+    except Exception as erro:
+        print(f"[PDFService] conversao direta do EPUB falhou ({erro}); por paginas")
+        doc.close()
+        doc = fitz.open(entrada)
+        doc.layout(**_LAYOUT_REFLUIVEL)
+        pdf = _converter_por_paginas(doc)
     try:
         pdf.set_toc(doc.get_toc())
     except Exception:
@@ -366,7 +588,17 @@ def converter_epub(entrada, saida):
     meta = {k: v for k, v in (doc.metadata or {}).items()
             if k in ("title", "author", "subject") and v}
     meta["producer"] = _PRODUTOR_EPUB
-    meta["keywords"] = _MARCA_LIGADURAS + json.dumps(_descobrir_ligaduras(doc, pdf))
+    try:
+        _anotar_ligaduras(doc, pdf)
+        # Relido: as fontes ja abertas guardam a tabela antiga.
+        pdf = fitz.open("pdf", pdf.tobytes())
+    except Exception as erro:
+        print(f"[PDFService] ligaduras do EPUB: {erro}")
+    descobertas = _descobrir_ligaduras(doc, pdf)
+    hifens = _descobrir_hifens(doc, pdf)
+    if hifens:
+        descobertas["hifens"] = hifens
+    meta["keywords"] = _MARCA_LIGADURAS + json.dumps(descobertas)
     pdf.set_metadata(meta)
     temporario = saida + ".parcial"
     pdf.save(temporario, garbage=3, deflate=True)
@@ -388,7 +620,8 @@ def converter_epub(entrada, saida):
 
 
 def _marca_de_falha(caminho):
-    return caminho_cache_epub(caminho) + ".falhou"
+    # O 2 invalida as marcas de antes da conversao por paginas (2.12).
+    return caminho_cache_epub(caminho) + ".falhou2"
 
 
 def _paginacao_ja_falhou(caminho) -> bool:
@@ -464,11 +697,12 @@ def preparar_epub(caminho, ao_terminar=None, na_frente=False):
             if not epub_pronto(caminho):
                 # Prioridade baixa: com o computador livre ele vai na
                 # velocidade toda; com a pessoa lendo, a janela vem antes.
-                processo = subprocess.run(
+                from core.processos import rodar
+                codigo = rodar(
                     comando, timeout=600, env=ambiente,
                     creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0)
                                    | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)))
-                if processo.returncode != 0 and not os.path.exists(destino):
+                if codigo != 0 and not os.path.exists(destino):
                     _anotar_falha_de_paginacao(caminho)
             ok = os.path.exists(destino)
         except Exception as erro:
@@ -679,6 +913,15 @@ class PDFService:
 
     # ------------------------------------------------------------ busca global
     @staticmethod
+    def _sem_acento(texto):
+        """Minusculas sem acento, com o MESMO comprimento do original."""
+        saida = []
+        for c in texto:
+            base = unicodedata.normalize("NFD", c)[0].lower()
+            saida.append(base if len(base) == 1 else c)
+        return "".join(saida)
+
+    @staticmethod
     def buscar_no_documento(documento, termo: str, cancelar: threading.Event = None,
                             limite: int = 400):
         """Percorre o livro inteiro e devolve [(pagina, trecho), ...].
@@ -690,19 +933,19 @@ class PDFService:
         if not documento or not termo or len(termo.strip()) < 2:
             return resultados
 
-        alvo = termo.strip().lower()
+        alvo = PDFService._sem_acento(_RE_ESPACOS.sub(" ", termo.strip()))
         for numero in range(len(documento)):
             if cancelar is not None and cancelar.is_set():
                 break
             try:
-                texto = texto_da_pagina(documento, numero)
+                texto = texto_corrido(texto_da_pagina(documento, numero))
             except Exception:
                 continue
             if not texto:
                 continue
 
             plano = _RE_ESPACOS.sub(" ", texto)
-            minusculo = plano.lower()
+            minusculo = PDFService._sem_acento(plano)
             inicio = 0
             while True:
                 pos = minusculo.find(alvo, inicio)

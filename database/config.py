@@ -47,6 +47,7 @@ class BancoConfig:
 
     def __init__(self):
         self._cache = {}
+        self._nao_gravadas = set()
         self.recarregar()
 
     # ------------------------------------------------------------------ basico
@@ -66,14 +67,16 @@ class BancoConfig:
 
     def definir(self, chave, valor):
         valor = "" if valor is None else str(valor)
-        if self._cache.get(chave) == valor:
+        if self._cache.get(chave) == valor and chave not in self._nao_gravadas:
             return
         self._cache[chave] = valor
+        self._nao_gravadas.add(chave)       # ate a gravacao dar certo
         try:
             with conexao() as conn:
                 conn.execute(
                     "INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)",
                     (chave, valor))
+            self._nao_gravadas.discard(chave)
         except Exception as erro:
             print(f"[Config] Falha ao salvar '{chave}': {erro}")
 

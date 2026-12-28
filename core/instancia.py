@@ -12,11 +12,13 @@ de livros. Se ninguem responde (arquivo velho de um fechamento brusco), ela
 segue e vira a primeira. Tudo fica dentro da pasta de dados, entao uma copia
 de teste com outro %APPDATA% nao conversa com a biblioteca de verdade.
 """
+import hashlib
 import json
 import os
 import secrets
 import socket
 import threading
+import time
 
 from core.paths import user_path
 
@@ -28,6 +30,7 @@ _MAXIMO = 256 * 1024
 
 _servidor = None
 _mutex = None
+_trava = None
 
 
 def _arquivo():
@@ -51,6 +54,43 @@ def entregar(arquivos) -> bool:
             return con.recv(16).startswith(b"ok")
     except Exception:
         return False
+
+
+def entregar_ou_assumir(arquivos, espera=15.0) -> bool:
+    """Como `entregar`, mas sem corrida entre copias abertas JUNTAS.
+
+    Varios livros selecionados + "Abrir com" (ou dois cliques impacientes)
+    sobem varios Luminas ao mesmo tempo, e nenhum ainda escuta: todos viravam
+    "o primeiro", sobre o mesmo banco. Quem cria a trava e o primeiro; os
+    outros esperam ele comecar a escutar.
+    """
+    global _trava
+    if entregar(arquivos):
+        return True
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    pasta = os.path.normcase(os.path.abspath(_arquivo())).encode("utf-8", "replace")
+    nome = "Lumina-" + hashlib.md5(pasta).hexdigest()
+    limite = time.monotonic() + espera
+    while True:
+        ctypes.set_last_error(0)
+        alca = k32.CreateMutexW(None, False, nome)
+        if alca and ctypes.get_last_error() != 183:      # ERROR_ALREADY_EXISTS
+            _trava = alca                                # vive ate o programa sair
+            return False
+        if alca:
+            k32.CloseHandle(alca)
+        if entregar(arquivos):
+            return True
+        if not alca or time.monotonic() > limite:
+            return False                                 # a outra travou: abre assim mesmo
+        time.sleep(0.25)
 
 
 def escutar(ao_receber) -> bool:

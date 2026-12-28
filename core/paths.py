@@ -74,6 +74,14 @@ def migrar_dados_locais(nomes_arquivos, nomes_pastas):
     else:
         origem_base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+    # Perfil temporario (testes, medicoes): o banco antigo traz a chave de API
+    # da pessoa, e um teste chegou a fazer uma chamada paga com ela.
+    import tempfile
+    temporaria = os.path.normcase(os.path.realpath(tempfile.gettempdir()))
+    if not esta_congelado() and os.path.normcase(
+            os.path.realpath(user_path())).startswith(temporaria):
+        return
+
     for nome in nomes_arquivos:
         origem = os.path.join(origem_base, nome)
         destino = user_path(nome)

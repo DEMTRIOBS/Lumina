@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import unicodedata
 from tkinter import filedialog
@@ -647,6 +648,7 @@ class TelaEstante(ctk.CTkFrame):
             widget.destroy()
         C.limpar_registro_mortos()
         self._visuais = {}
+        self._leva = object()            # cancela o que faltava do desenho anterior
 
         itens = self._livros_visiveis()
         subpastas = ([] if self.filtro.strip() or self.pasta_atual in (TODOS, SOLTOS)
@@ -699,12 +701,45 @@ class TelaEstante(ctk.CTkFrame):
         if subpastas and posicao % colunas:
             posicao += colunas - (posicao % colunas)
 
-        for livro in itens:
-            self._cartao(livro).grid(row=posicao // colunas, column=posicao % colunas,
+        def colocar(livro, vez, primeira=posicao):
+            onde = primeira + vez
+            self._cartao(livro).grid(row=onde // colunas, column=onde % colunas,
                                      padx=ESP["sm"], pady=ESP["sm"], sticky="nw")
-            posicao += 1
+        self._em_levas(itens, colocar)
 
         self._atualizar_rodape(itens, subpastas)
+
+    # Livros desenhados na hora; o resto entra aos poucos.
+    _PRIMEIRA_LEVA = 30
+    _TEMPO_DA_LEVA = 0.03
+
+    def _em_levas(self, itens, colocar):
+        """Desenha os primeiros livros ja e os outros em pedacinhos.
+
+        Cada cartao custa ~50 ms de janela parada: com 300 livros a estante
+        congelava 15 s a cada volta da leitura ou livro fixado.
+        """
+        for vez, livro in enumerate(itens[:self._PRIMEIRA_LEVA]):
+            colocar(livro, vez)
+        faltam = list(enumerate(itens))[self._PRIMEIRA_LEVA:]
+        if not faltam:
+            return
+        leva = self._leva
+        faltam.reverse()
+
+        def continuar():
+            if leva is not self._leva or not C._existe(self):
+                return
+            if not self.winfo_ismapped():
+                self.after(500, continuar)       # lendo um livro: a vez e dele
+                return
+            fim = time.monotonic() + self._TEMPO_DA_LEVA
+            while faltam and time.monotonic() < fim:
+                vez, livro = faltam.pop()
+                colocar(livro, vez)
+            if faltam:
+                self.after(15, continuar)
+        self.after(60, continuar)
 
     # ------------------------------------------------------ continuar lendo
     def _livro_para_retomar(self, itens):
@@ -777,9 +812,8 @@ class TelaEstante(ctk.CTkFrame):
         for pasta in subpastas:
             self._linha_pasta(pasta).grid(row=linha, column=0, sticky="ew", pady=2)
             linha += 1
-        for livro in itens:
-            self._linha_livro(livro).grid(row=linha, column=0, sticky="ew", pady=2)
-            linha += 1
+        self._em_levas(itens, lambda livro, vez, primeira=linha: self._linha_livro(livro).grid(
+            row=primeira + vez, column=0, sticky="ew", pady=2))
 
     def _linha_pasta(self, pasta):
         id_pasta = pasta["id_pasta"]

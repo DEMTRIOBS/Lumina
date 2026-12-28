@@ -177,6 +177,11 @@ class JanelaRevisao(C.Janela):
             revisao.registrar_resposta(self.atual.id_cartao, nota)
         except Exception as erro:
             print(f"[Revisao] {erro}")
+            # A resposta nao foi guardada: avisar e manter o cartao, em vez de
+            # seguir como se tivesse dado certo.
+            C.Toast.mostrar(self, "Não foi possível guardar a resposta. "
+                                  f"Tente de novo. ({C.mensagem_erro(erro)})", "erro")
+            return
         if nota < 3:
             # Errou: volta ainda nesta sessao, no fim da fila.
             self.cartoes.append(self.atual)

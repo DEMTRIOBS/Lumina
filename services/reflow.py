@@ -534,6 +534,26 @@ def _agrupar_caixas(itens, folga):
 _FLAGS_SEM_IMAGEM = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
 
 
+def _png(pix) -> bytes:
+    """PNG sem perda, na compactacao rapida.
+
+    O nivel padrao do MuPDF levava 100-130 ms por pagina escaneada com a
+    janela parada; o nivel 3 leva a metade e o arquivo sai do mesmo tamanho.
+    """
+    modo = {1: "L", 3: "RGB"}.get(pix.n)
+    if modo is None or pix.alpha:
+        return pix.tobytes("png")
+    try:
+        import io
+        from PIL import Image
+        saida = io.BytesIO()
+        Image.frombuffer(modo, (pix.width, pix.height), pix.samples, "raw", modo,
+                         pix.stride, 1).save(saida, "PNG", compress_level=3)
+        return saida.getvalue()
+    except Exception:
+        return pix.tobytes("png")
+
+
 def _imagens_da_pagina(pagina, com_digest=True) -> list:
     """Geometria das imagens da pagina + impressao digital do conteudo.
 
@@ -2757,6 +2777,65 @@ def _numeracao_impressa(soltos, minimo=8):
     return limpa
 
 
+def _codigo_pela_fileira(trechos, corpo, protegido=None):
+    """Pedaco de texto que esta DENTRO de uma listagem vai para o recorte.
+
+    O OCR le a linha "In [51]: data.drop_duplicates(...)" em pedacos fora de
+    ordem, e "data", sozinho, nao parece codigo: saia colado no paragrafo de
+    cima, repetindo o que o recorte ja mostra. Quem decide aqui e a FILEIRA
+    inteira e a posicao dela: a listagem e recuada em relacao a prosa. Numa
+    sequencia de fileiras recuadas em que ha codigo, tudo e listagem -- menos
+    a que tem cara de frase (citacao, item de lista) e o titulo protegido.
+    """
+    blocos = [b for _eh, b in trechos if not b.get("recorte_de_tabela")]
+    codigo = {id(l) for eh, b in trechos if eh for l in b.get("lines", [])}
+    prosa = sorted(l["bbox"][0] for b in blocos for l in b.get("lines", [])
+                   if id(l) not in codigo and len(_texto_da_linha(l)) >= 45
+                   and _fracao_de_letras(_texto_da_linha(l)) >= 0.7)
+    # A margem precisa de duas linhas de prosa nela.
+    if not codigo or len(prosa) < 2 or prosa[1] - prosa[0] > 4:
+        return trechos
+    margem, forcadas = prosa[0], set()
+
+    def fechar(grupo):
+        if any(id(l) in codigo for f in grupo for l in f["linhas"]):
+            forcadas.update(id(l) for f in grupo for l in f["linhas"])
+
+    grupo = []
+    for fileira in _fileiras_do_ocr(blocos):
+        texto, caixa = fileira["texto"], fileira["caixa"]
+        tem_codigo = any(id(l) in codigo for l in fileira["linhas"])
+        entra = (caixa[0] >= margem + corpo * 0.4
+                 and not _RE_LEGENDA_FORTE.match(texto)
+                 and not _RE_MARCADOR.match(texto)
+                 and (tem_codigo or not _tem_cara_de_frase(texto))
+                 and not (protegido is not None and protegido(texto)))
+        if grupo and (not entra or caixa[1] - grupo[-1]["caixa"][3] > corpo * 2.5):
+            fechar(grupo)
+            grupo = []
+        if entra:
+            grupo.append(fileira)
+    fechar(grupo)
+    saida = []
+    for eh, bloco in trechos:
+        if eh or not any(id(l) in forcadas for l in bloco.get("lines", [])):
+            saida.append((eh, bloco))
+            continue
+        parte = []
+        for linha in bloco["lines"]:
+            marca = id(linha) in forcadas
+            if parte and parte[-1][0] == marca:
+                parte[-1][1].append(linha)
+            else:
+                parte.append((marca, [linha]))
+        for marca, linhas in parte:
+            caixa = linhas[0]["bbox"]
+            for linha in linhas[1:]:
+                caixa = _uniao(caixa, linha["bbox"])
+            saida.append((marca, dict(bloco, bbox=caixa, lines=linhas)))
+    return saida
+
+
 def _absorver_fragmentos(trechos, protegido=None):
     """Fragmento curto sem cara de frase, colado a codigo, vai junto pro recorte.
 
@@ -3306,6 +3385,14 @@ def _familia_fonte(nome: str) -> str:
     nome = (nome or "").split("+")[-1]
     nome = re.split(r"[-,]", nome, maxsplit=1)[0].lower().replace(" ", "")
     return _RE_SUFIXO_FONTE.sub("", nome)
+
+
+def _centrada_na_coluna(caixa, coluna) -> bool:
+    """A linha esta no meio da coluna, longe da margem esquerda."""
+    largura = max(1.0, coluna[1] - coluna[0])
+    meio = (caixa[0] + caixa[2]) / 2
+    return (abs(meio - (coluna[0] + coluna[1]) / 2) <= max(3.0, largura * 0.015)
+            and caixa[0] >= coluna[0] + 4)
 
 
 def _linhas_centradas(caixa_a, caixa_b) -> bool:
@@ -4199,6 +4286,9 @@ class MotorReflow:
                                 trechos.append((False, bloco))
                             else:
                                 trechos.extend(_trechos_do_bloco_ocr(bloco, protegido))
+                        if self.escaneado_com_texto and not self._sumario_nesta:
+                            trechos = _codigo_pela_fileira(
+                                trechos, self.tamanho_corpo, protegido)
                         # Texto das tabelas do recorte em andamento: vai
                         # junto dele, sem ser exibido (busca, indice, voz).
                         texto_grupo = []
@@ -5724,6 +5814,19 @@ class MotorReflow:
                 and not _parece_linha_de_codigo(texto_a)
                 and not _parece_linha_de_codigo(texto_b)):
             return True
+        # O mesmo corte, com o resto da frase CENTRADO: EPUB convertido de
+        # PDF, uma <p> por linha, e o conversor deu a algumas delas
+        # "text-align: center" e um respiro em cima ("...congelou onde" |
+        # "estava, sua garganta soltando um gemido angustiado." no meio da
+        # pagina). A vai da margem esquerda; B, centrada na coluna, abre em
+        # minuscula -- paragrafo nenhum comeca assim.
+        if (self._coluna_pagina
+                and texto_b.lstrip("\"'“‘«(")[:1].islower()
+                and _frase_interrompida(texto_a, texto_b)
+                and abs(ultima["bbox"][0] - self._coluna_pagina[0]) <= 3
+                and _centrada_na_coluna(primeira["bbox"], self._coluna_pagina)
+                and -altura * 0.5 <= yb0 - ya1 <= altura * 2.6):
+            return True
         # Verbete de glossario com recuo pendente ("funcao: Uma sequencia de
         # comandos... Fun-" | "coes podem ou nao receber argumentos."): a
         # primeira linha foi ate a margem direita sem fechar a frase, e a de
@@ -6158,10 +6261,19 @@ class MotorReflow:
                 and linha["texto"].lstrip()[:1].islower()
                 and anterior["mono"] <= 0.3 and linha["mono"] <= 0.3
                 and len(fim_a.split()) >= 6 and not self.codigo_por_conteudo)
+            # ... e para o resto da frase CENTRADO pelo conversor do EPUB,
+            # abrindo em minuscula (ver `_continua`).
+            caixa_linha = (linha["x0"], linha["y0"], linha["x1"], linha["y1"])
+            resto_centrado = bool(
+                self._coluna_pagina
+                and linha["texto"].lstrip().lstrip("\"'“‘«(")[:1].islower()
+                and abs(anterior["x0"] - self._coluna_pagina[0]) <= 3
+                and _centrada_na_coluna(caixa_linha, self._coluna_pagina))
             pendente = (interrompida
-                        and (self.camada_ocr or continua_frase or _linhas_centradas(
-                            (anterior["x0"], anterior["y0"], anterior["x1"], anterior["y1"]),
-                            (linha["x0"], linha["y0"], linha["x1"], linha["y1"]))))
+                        and (self.camada_ocr or continua_frase or resto_centrado
+                             or _linhas_centradas(
+                                 (anterior["x0"], anterior["y0"], anterior["x1"], anterior["y1"]),
+                                 caixa_linha)))
             if (not item_de_lista and not pendente and len(atual) > 0
                     and linha["x0"] - x0_bloco > largura_bloco * 0.045
                     and linha["x0"] - anterior["x0"] > largura_bloco * 0.02):
@@ -7517,7 +7629,7 @@ class MotorReflow:
             escala = min(_FIGURA_ESCALA_MAX,
                          max(1.0, _FIGURA_PX_ALVO / max(1.0, alvo.width)))
             pix = pagina.get_pixmap(matrix=fitz.Matrix(escala, escala), clip=alvo)
-            return Bloco("imagem", imagem=pix.tobytes("png"),
+            return Bloco("imagem", imagem=_png(pix),
                          largura_img=pix.width, altura_img=pix.height)
         except Exception as erro:
             print(f"[Reflow] Falha ao rasterizar figura: {erro}")
@@ -7532,7 +7644,7 @@ class MotorReflow:
         try:
             pagina = self.doc.load_page(numero)
             pix = pagina.get_pixmap(matrix=fitz.Matrix(escala, escala))
-            return Bloco("imagem", imagem=pix.tobytes("png"),
+            return Bloco("imagem", imagem=_png(pix),
                          largura_img=pix.width, altura_img=pix.height)
         except Exception as erro:
             print(f"[Reflow] Falha ao renderizar pagina inteira: {erro}")
@@ -7555,7 +7667,7 @@ class MotorReflow:
             if pix.width < 4 or pix.height < 4:
                 return None
             altura_pt = max(1.0, retangulo.height)
-            png = pix.tobytes("png")
+            png = _png(pix)
             if self.camada_ocr or self.escaneado_com_texto:
                 png = _limpar_papel(pix) or png
             return Bloco("imagem", imagem=png,
@@ -7569,7 +7681,7 @@ class MotorReflow:
     def _renderizar_pagina(self, pagina, escala: float = 2.0) -> Optional[Bloco]:
         try:
             pix = pagina.get_pixmap(matrix=fitz.Matrix(escala, escala))
-            return Bloco("imagem", imagem=pix.tobytes("png"),
+            return Bloco("imagem", imagem=_png(pix),
                          largura_img=pix.width, altura_img=pix.height)
         except Exception:
             return None

@@ -101,6 +101,7 @@ def servidor():
         registro.ao_evento = _aparelho_mudou
         _estado["servidor"] = ServidorCelular(aparelhos=registro)
         _estado["servidor"].ao_mudar_marcacoes = _marcacoes_mudaram
+        _estado["servidor"].ao_mudar_posicao = _posicao_mudou
     return _estado["servidor"]
 
 
@@ -233,13 +234,54 @@ def _tunel_mudou():
                 _estado["internet_desde"] = time.time()
         else:
             _estado["internet_desde"] = None
-        if atual.estado == modulo.ERRO:
+        if atual.estado == modulo.ATIVO:
+            _estado["tentativas"] = 0
+        if atual.estado == modulo.ERRO and not _tentar_de_novo():
             _avisar_na_tela(atual.mensagem, "erro", 9000)
         _refletir_na_estante()
         janela = _janela_aberta()
         if janela is not None:
             janela.tunel_mudou()
     C.na_ui(refletir)
+
+
+def _posicao_mudou(id_livro, pagina):
+    """A leitura andou no celular: com o mesmo livro aberto aqui, oferece ir."""
+    def refletir():
+        try:
+            leitor = getattr(C._RAIZ_UI["raiz"], "telas", {}).get("leitor")
+            if leitor is not None:
+                leitor.posicao_mudou_fora(id_livro, pagina)
+        except Exception as erro:
+            print(f"[Celular] Falha ao avisar a posicao: {erro}")
+    C.na_ui(refletir)
+
+
+# Internet fora do ar na abertura, ou tunel que caiu: o endereco volta sozinho
+# enquanto a opcao estiver ligada (segundos entre uma tentativa e outra).
+_ESPERAS_DO_TUNEL = (30, 120, 300)
+
+
+def _tentar_de_novo():
+    """Agenda a volta do endereco da internet. True se ja vinha tentando."""
+    vez = _estado.get("tentativas", 0)
+    if not _config().obter_bool(_CHAVE_INTERNET_LIGADA, False):
+        return False
+    _estado["tentativas"] = vez + 1
+
+    def tentar():
+        from services import tunel as modulo
+        try:
+            if (tunel().estado == modulo.ERRO and servidor().ativo
+                    and _config().obter_bool(_CHAVE_INTERNET_LIGADA, False)):
+                ligar_internet()
+        except Exception as erro:
+            print(f"[Celular] Nova tentativa do endereco: {erro}")
+    raiz = C._RAIZ_UI["raiz"]
+    if raiz is not None:
+        espera = _ESPERAS_DO_TUNEL[min(vez, len(_ESPERAS_DO_TUNEL) - 1)]
+        raiz.after(espera * 1000, tentar)
+    return vez > 0
 
 
 def _marcacoes_mudaram(id_livro, pagina):
@@ -811,7 +853,10 @@ class _JanelaCelular:
 
         enderecos = self.servidor.enderecos()
         if self.rede not in enderecos:
-            self.rede = self.servidor.url
+            # `servidor.url` e o endereco de quando ele ligou: antes do Wi-Fi
+            # conectar, ou de outra rede, o QR code nao abria no celular.
+            self.rede = enderecos[0] if enderecos else self.servidor.url
+        self._enderecos_vistos = enderecos
         carregando = estado in (modulo.BAIXANDO, modulo.LIGANDO)
         self._montar_redes(enderecos if self.via == "rede" and not carregando else [])
         if carregando:
@@ -979,6 +1024,11 @@ class _JanelaCelular:
                 C.ajustar_ao_conteudo(self.modal, self.corpo)
             else:
                 self.rotulo_estado.configure(text=texto_do_estado(self.servidor.estado()))
+                self._batidas = getattr(self, "_batidas", 0) + 1
+                if (self.servidor.ativo and not self._batidas % 5
+                        and self.servidor.enderecos() != self._enderecos_vistos):
+                    self._refletir()                     # a rede do computador mudou
+                    C.ajustar_ao_conteudo(self.modal, self.corpo)
                 if self.servidor.ativo and not self._carregando:
                     self._mostrar_convite()          # convite vencido ou usado: QR novo
                     self._montar_lista()

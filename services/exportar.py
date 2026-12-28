@@ -12,10 +12,13 @@ from core.texto import plural
 
 def _capitulo_por_pagina(sumario):
     """Funcao pagina(0-based) -> titulo do capitulo em que ela esta."""
-    entradas = sorted(
+    entradas = sorted((
         (max(0, int(item[2]) - 1), str(item[1]).strip())
         for item in (sumario or [])
-        if len(item) >= 3 and item[1] and item[2])
+        if len(item) >= 3 and item[1] and item[2]),
+        # So pela pagina: em ordem alfabetica, "Capitulo 4" passava na frente
+        # de "4.1" quando os dois comecam na mesma folha.
+        key=lambda entrada: entrada[0])
 
     def capitulo(pagina):
         atual = ""

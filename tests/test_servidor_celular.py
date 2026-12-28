@@ -629,7 +629,8 @@ class ServidorCelularTestes(unittest.TestCase):
 
     def test_arquivo_que_sumiu(self):
         status, dados = self.cliente.json(f"/api/livro/{self.id_sumido}")
-        self.assertEqual(status, 404)
+        # 503: o disco pode voltar, e o celular guarda na fila o que grifou.
+        self.assertEqual(status, 503)
         self.assertIn("não foi encontrado", dados["erro"])
         status, dados = self.cliente.json("/api/livro/naoexiste")
         self.assertEqual(status, 404)
@@ -662,6 +663,32 @@ class ServidorCelularTestes(unittest.TestCase):
         self.assertEqual(dados["pagina"], 1)
         _status, meta = self.cliente.json(f"/api/livro/{self.id_texto}")
         self.assertEqual(meta["pagina"], 1)
+
+    def test_olhar_o_celular_nao_volta_a_pagina_do_computador(self):
+        banco = BancoBiblioteca()
+        endereco = f"/api/livro/{self.id_texto}/posicao"
+        self.addCleanup(banco.definir_pagina, self.id_texto, 0)
+        banco.definir_pagina(self.id_texto, 3)
+        # O celular parou na 1 (a do computador que ele conhece) e nao virou.
+        status, dados = self.cliente.json(endereco, metodo="POST",
+                                          corpo={"pagina": 1, "base": 1})
+        self.assertEqual((status, dados["pagina"]), (200, 3))
+        # Virou: vale a do celular.
+        status, dados = self.cliente.json(endereco, metodo="POST",
+                                          corpo={"pagina": 2, "base": 1})
+        self.assertEqual((status, dados["pagina"]), (200, 2))
+        self.assertEqual(banco.obter_livro(self.id_texto)["pagina_atual"], 2)
+
+    def test_grifo_sem_o_computador_e_achado_pelas_palavras(self):
+        from services.servidor_celular import ErroServidor, _reencontrar
+        texto = "Uma linha nova.\nO sol nasceu cedo.\nO sol nasceu tarde."
+        certo = texto.index("sol nasceu cedo")
+        fim = certo + len("sol nasceu cedo")
+        self.assertEqual(_reencontrar(texto, certo, fim, "sol nasceu cedo"), (certo, fim))
+        self.assertEqual(_reencontrar(texto, 2, 17, "sol nasceu\ncedo"), (certo, fim))
+        self.assertEqual(_reencontrar(texto, 2, 17, None), (2, 17))
+        with self.assertRaises(ErroServidor):
+            _reencontrar(texto, 2, 17, "a lua subiu")
 
     def test_posicao_invalida(self):
         endereco = f"/api/livro/{self.id_imagem}/posicao"

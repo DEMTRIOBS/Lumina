@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, asdict
 
 from core.paths import user_path
 from ia.offline import _STOPWORDS, _normalizar
-from services.pdf_service import texto_da_pagina
+from services.pdf_service import texto_corrido, texto_da_pagina
 
 # ------------------------------------------------------------------ CONSTANTES
 # Faixa de tamanho de bloco. Abaixo do minimo o trecho nao tem contexto para
@@ -51,7 +51,9 @@ _CORTE_DURO = 900
 # de antes (num livro convertido, todo resultado caia em "Comecar").
 # 7: trechos do sumario e do indice remissivo marcados (tipo "sumario") e
 # rebaixados na busca.
-_VERSAO_INDICE = 7
+# 8: palavra partida no fim da linha e ligadura inteiras, trecho curto que
+# sobrava, siglas e palavras de codigo (IA, for) e livro escaneado completo.
+_VERSAO_INDICE = 8
 
 _RE_ESPACOS = re.compile(r"\s+")
 _RE_PARAGRAFO = re.compile(r"\n\s*\n")
@@ -267,7 +269,18 @@ def _partir_em_blocos(texto):
                 blocos[-1] = juntado
                 continue
         blocos.append(parte)
-    return [b for b in blocos if len(b) >= 40]
+    # O trecho curto que sobrou (fim de pagina, legenda) vai com o vizinho;
+    # sozinho na pagina (abertura de parte, dedicatoria) ele e a pagina.
+    prontos = []
+    for bloco in blocos:
+        if len(bloco) >= 40 or not prontos:
+            prontos.append(bloco)
+        else:
+            prontos[-1] = f"{prontos[-1]} {bloco}"
+    if len(prontos) > 1 and len(prontos[0]) < 40:
+        prontos[1] = f"{prontos[0]} {prontos[1]}"
+        del prontos[0]
+    return [b for b in prontos if sum(c.isalpha() for c in b) >= 3]
 
 
 # Pontilhado do sumario ("Treinando Modelos..........109", ". . . . 23").
@@ -379,13 +392,42 @@ def _radical(normal):
     return p
 
 
-def _termos(texto):
-    """Palavras indexaveis, sem acento e sem palavra de ligacao."""
+# Sigla de duas letras ou letra + digito: "IA", "ML", "H2", "C#".
+_RE_SIGLA = re.compile(r"(?<![\w])(?:[A-Z]{2}|[A-Za-z]\d|C#|C\+\+)(?![\w#+])")
+_SIGLAS_FALSAS = frozenset("DE DA DO EM OS AS UM NO NA AO SE OU EU TU ME TE IR OF TO "
+                           "IN ON IS IT AT BY OR AN II IV VI IX XI XV XX".split())
+_SIGLAS_MINUSCULAS = re.compile(r"\b(?:ia|ml|bi|ui|ux|js|ti)\b")
+# Palavras de codigo que tambem sao palavras de ligacao.
+_CHAVES_DE_CODIGO = frozenset("for if in is or and not else while with as from "
+                              "try do of".split())
+_RE_CHAVE = re.compile(r"\b(?:" + "|".join(sorted(_CHAVES_DE_CODIGO)) + r")\b")
+_RE_PERGUNTA_DE_CHAVE = re.compile(
+    r"(?:\b(?:comando|la[cç]o|loop|operador|palavra|instru[cç][aã]o|estrutura|bloco|"
+    r"usar|usa|uso|e|é|o|um|do|entre)\s+(?:o\s+|um\s+)?[\"'`]?)("
+    + "|".join(sorted(_CHAVES_DE_CODIGO)) + r")\b", re.IGNORECASE)
+
+
+def _termos(texto, pergunta=False):
+    """Palavras indexaveis, sem acento e sem palavra de ligacao.
+
+    Siglas ("IA") e palavras de codigo ("for") tem menos de tres letras ou
+    estao na lista de ligacao: sumiam, "O que e IA?" ficava sem termo nenhum
+    e "a diferenca entre IA e ML" buscava so "diferenca", com certeza total.
+    No livro as de codigo sao sempre guardadas; na pergunta so contam quando
+    ela fala DELAS ("o que e o for?"), nao em "se for preciso".
+    """
+    texto = texto or ""
     saida = []
-    for palavra in _RE_PALAVRA.findall(texto or ""):
+    for palavra in _RE_PALAVRA.findall(texto):
         normal = _normalizar(palavra)
-        if normal not in _STOPWORDS:
+        if normal not in _STOPWORDS and normal not in _CHAVES_DE_CODIGO:
             saida.append(normal)
+    saida += [s.lower() for s in _RE_SIGLA.findall(texto) if s not in _SIGLAS_FALSAS]
+    if pergunta:
+        saida += _SIGLAS_MINUSCULAS.findall(texto)
+        saida += [c.lower() for c in _RE_PERGUNTA_DE_CHAVE.findall(texto)]
+    else:
+        saida += _RE_CHAVE.findall(texto)
     return saida
 
 
@@ -570,7 +612,7 @@ class IndiceLivro:
 
         capitulo = self._capitulo_da_pagina(numero)
         novos = 0
-        for corpo in _partir_em_blocos(texto):
+        for corpo in _partir_em_blocos(texto_corrido(texto)):
             conceitos = _conceitos_do_bloco(corpo)
             tipo = _tipo_do_bloco(corpo)
             bloco = BlocoIndice(
@@ -800,7 +842,7 @@ class IndiceLivro:
         reranker por cobertura separa o trecho que explica o assunto do trecho
         que cita a palavra de passagem.
         """
-        distintos = list(dict.fromkeys(_termos(pergunta)))
+        distintos = list(dict.fromkeys(_termos(pergunta, pergunta=True)))
         if not distintos or not self.blocos:
             return []
 
@@ -837,7 +879,9 @@ class IndiceLivro:
                 continue
             for variante, fator in familias[termo]:
                 for id_bloco, vezes in (self.invertido.get(variante) or {}).items():
-                    tamanho = max(1, len(self.blocos[id_bloco].texto))
+                    # Piso: um titulo solto de 20 letras nao fala MAIS do
+                    # assunto que o paragrafo que o explica.
+                    tamanho = max(250, len(self.blocos[id_bloco].texto))
                     # Frequencia normalizada pelo tamanho: um bloco curto que
                     # cita o termo duas vezes fala mais dele que um longo com duas.
                     tf = vezes / (tamanho / 500.0)
@@ -935,7 +979,7 @@ class IndiceLivro:
         de co-ocorrencia montada durante a indexacao.
         """
         candidatos = {}
-        for termo in dict.fromkeys(_termos(pergunta)):
+        for termo in dict.fromkeys(_termos(pergunta, pergunta=True)):
             # Caminho 1: o termo JA e um conceito -> pega os vizinhos dele.
             for rotulo, vezes in self.relacionados(termo, limite * 2):
                 chave = _normalizar(rotulo)
@@ -1121,15 +1165,21 @@ def _log(valor):
 
 # ============================================================ CONSTRUCAO EM 2o PLANO
 def construir(documento, id_livro, ao_progredir=None, cancelar=None,
-              a_partir_de=0, pausa=0.004):
+              a_partir_de=0, pausa=0.004, esperar_ocr=False):
     """Indexa o livro inteiro. Devolve o indice pronto.
 
     Comeca pela pagina onde a pessoa esta lendo e so depois volta ao inicio:
     as perguntas dos proximos minutos sao sobre o que esta na tela agora, e
     esperar mil paginas para poder perguntar sobre a pagina aberta seria
     esperar por nada.
+
+    `esperar_ocr`: livro escaneado com o reconhecimento ainda rodando. As
+    paginas que faltam ficam contadas em `faltam_ocr` e o indice NAO sai como
+    concluido -- antes ele era guardado para sempre com as poucas paginas
+    reconhecidas ate ali, e a busca nunca via o resto do livro.
     """
     indice = IndiceLivro(id_livro)
+    indice.faltam_ocr = 0
     total = len(documento)
     indice.total_paginas = total
     try:
@@ -1146,7 +1196,11 @@ def construir(documento, id_livro, ao_progredir=None, cancelar=None,
         if cancelar is not None and cancelar.is_set():
             return indice
         try:
-            indice.indexar_pagina(numero, texto_da_pagina(documento, numero))
+            texto = texto_da_pagina(documento, numero)
+            if esperar_ocr and not texto.strip():
+                from services import ocr
+                indice.faltam_ocr += not ocr.pagina_pronta(documento, numero)
+            indice.indexar_pagina(numero, texto)
         except Exception:
             continue
         # Pausa curta a cada pagina: o Python roda uma tarefa por vez, e sem
@@ -1167,7 +1221,7 @@ def construir(documento, id_livro, ao_progredir=None, cancelar=None,
     except Exception:
         pass
     indice.consolidar()
-    indice.concluido = True
+    indice.concluido = not indice.faltam_ocr
     print(f"[Indice] {id_livro}: {len(indice.blocos)} blocos de {total} paginas "
           f"em {time.time() - inicio:.1f}s")
     return indice

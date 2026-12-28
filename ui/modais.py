@@ -915,6 +915,9 @@ class Modais:
             chave = rotulos.get(rotulo, "0.5b")
             cfg.definir("ia_modelo", chave)
             local.definir_modelo(chave)
+            # O motor ligado ainda e o do modelo anterior; sobe de novo, ja
+            # com o escolhido, na proxima pergunta.
+            threading.Thread(target=local.encerrar, daemon=True).start()
             pintar_ram()
             mostrar_estado()
 
@@ -1414,6 +1417,34 @@ class Modais:
 
         Modais._bloco_dados(area, dona)
         Modais._bloco_atualizacao(area, cfg)
+        Modais._bloco_registro(area)
+
+    @staticmethod
+    def _bloco_registro(area):
+        """Botao que mostra o registro de erros (core/registro.py)."""
+        from core import registro
+
+        arquivo = registro.caminho()
+        if not arquivo:
+            return
+        caixa = C.quadro(area, "superficie_alt", raio=RAIO["sm"])
+        caixa.pack(fill="x", padx=ESP["lg"], pady=(0, ESP["md"]))
+        C.rotulo(caixa, "Registro de erros", 12, "bold").pack(
+            fill="x", padx=ESP["md"], pady=(ESP["sm"], 0))
+        C.rotulo(caixa, "Se algo der errado, o motivo fica anotado neste arquivo. Ele "
+                        "fica só neste computador e pode citar nomes de livros e pastas.",
+                 10, "normal", "texto_suave", wraplength=480,
+                 justify="left").pack(fill="x", padx=ESP["md"])
+
+        def abrir():
+            try:
+                os.startfile(arquivo)
+            except Exception as erro:
+                C.Toast.mostrar(caixa.winfo_toplevel(),
+                                f"Não foi possível abrir: {C.mensagem_erro(erro)}", "erro")
+
+        C.botao(caixa, "Abrir registro", abrir, largura=150, variante="secundario").pack(
+            anchor="w", padx=ESP["md"], pady=ESP["sm"])
 
     # =====================================================================
     # BACKUP E RESTAURACAO

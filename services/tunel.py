@@ -43,6 +43,7 @@ import time
 import urllib.error
 import urllib.request
 
+from core.processos import matar_junto
 from core.paths import user_path
 
 PARADO, BAIXANDO, LIGANDO, ATIVO, ERRO = "parado", "baixando", "ligando", "ativo", "erro"
@@ -108,60 +109,6 @@ def instalado():
         return os.path.getsize(caminho_do_programa()) >= _TAMANHO_MINIMO
     except OSError:
         return False
-
-
-def _matar_junto(processo):
-    """Amarra o processo a este: se o Lumina morrer (ate travado), o Windows
-    encerra o tunel junto. Sem isto um tunel orfao ficaria ligado. Devolve a
-    alca do "job" (tem de ficar viva) ou None."""
-    if sys.platform != "win32":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class _Basico(ctypes.Structure):
-            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
-                        ("PerJobUserTimeLimit", ctypes.c_int64),
-                        ("LimitFlags", wintypes.DWORD),
-                        ("MinimumWorkingSetSize", ctypes.c_size_t),
-                        ("MaximumWorkingSetSize", ctypes.c_size_t),
-                        ("ActiveProcessLimit", wintypes.DWORD),
-                        ("Affinity", ctypes.c_size_t),
-                        ("PriorityClass", wintypes.DWORD),
-                        ("SchedulingClass", wintypes.DWORD)]
-
-        class _Contadores(ctypes.Structure):
-            _fields_ = [(nome, ctypes.c_uint64) for nome in (
-                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
-                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
-
-        class _Estendido(ctypes.Structure):
-            _fields_ = [("BasicLimitInformation", _Basico),
-                        ("IoInfo", _Contadores),
-                        ("ProcessMemoryLimit", ctypes.c_size_t),
-                        ("JobMemoryLimit", ctypes.c_size_t),
-                        ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateJobObjectW.restype = wintypes.HANDLE
-        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int,
-                                                ctypes.c_void_p, wintypes.DWORD]
-        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-        job = k32.CreateJobObjectW(None, None)
-        if not job:
-            return None
-        info = _Estendido()
-        info.BasicLimitInformation.LimitFlags = 0x2000      # KILL_ON_JOB_CLOSE
-        if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
-            return None
-        if not k32.AssignProcessToJobObject(job, int(processo._handle)):
-            return None
-        return job
-    except Exception:
-        return None
 
 
 class Tunel:
@@ -354,7 +301,7 @@ class Tunel:
         except OSError as erro:
             raise ErroDoTunel(f"O programa auxiliar não pôde ser iniciado ({erro}). O "
                               "antivírus pode tê-lo bloqueado.") from None
-        job = _matar_junto(processo)
+        job = matar_junto(processo)
         with self._trava:
             if geracao != self._geracao:
                 self._encerrar(processo)
