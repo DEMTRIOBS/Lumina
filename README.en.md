@@ -459,17 +459,17 @@ Lumina open.
   in. Wi‑Fi pairing is not valid over the internet, nor the other way round.
 - The address is provided by Cloudflare (a "trycloudflare" tunnel), and the
   traffic passes through its servers.
-- **The address changes every time you turn it on**, and devices paired over
-  the internet need to read the QR code again. That is why internet access
-  does not come back by itself when Lumina is reopened: the window shows a
-  notice with **Ligar agora** (Turn on now), which opens the new QR code.
+- **The address changes every time access turns on** (when Lumina is
+  reopened or the computer restarts), and devices paired over the internet
+  need to read the QR code again. Left on, access comes back on when Lumina
+  opens, and the window shows **"O endereço da internet mudou"** (The internet
+  address changed) with a **Mostrar QR code** (Show QR code) button.
 - The first time, Lumina downloads Cloudflare's tunnel program (55 MB) from
   the official page, and only accepts it if the file matches the published
   one.
-- Turn it off when you are not going to read away from home. If you forget,
-  the temporary address turns itself off after 8 hours with no access from
-  outside, and the bookshelf's phone icon stays lit while internet access is
-  on.
+- It stays on while Lumina is open (only devices that read the QR code get
+  in), and the bookshelf's phone icon stays lit while internet access is on.
+  To close the door, turn it off in **Ler no celular** (Read on phone).
 
 **Fixed address (optional).** With a free Cloudflare account and a domain
 registered in it, the address stops changing: the phone is paired once and the

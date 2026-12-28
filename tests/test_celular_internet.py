@@ -122,14 +122,66 @@ class JanelaTestes(unittest.TestCase):
         celular.guardar_endereco_fixo("", "")
         self.assertIsNone(celular.endereco_fixo())
 
-    def test_internet_temporaria_nao_religa_na_abertura(self):
+    def test_internet_temporaria_religa_na_abertura(self):
+        # Escolha da pessoa: deixada ligada, volta ligada (o endereco e novo e
+        # o aviso de ler o QR code vem de `_tunel_mudou`).
         celular = self.celular
         config = celular._config()
         config.definir_bool(celular._CHAVE_LIGADO, True)
         config.definir_bool(celular._CHAVE_INTERNET_LIGADA, True)
         self.assertTrue(celular.ligar_se_estava_ligado())
         self.assertTrue(celular.servidor().ativo)
+        self.assertEqual(self.ligacoes, [(celular.servidor().porta, None)])
+
+    def test_internet_desligada_continua_desligada_na_abertura(self):
+        celular = self.celular
+        config = celular._config()
+        config.definir_bool(celular._CHAVE_LIGADO, True)
+        config.definir_bool(celular._CHAVE_INTERNET_LIGADA, False)
+        self.assertTrue(celular.ligar_se_estava_ligado())
         self.assertEqual(self.ligacoes, [])
+
+    def test_temporario_nao_desliga_sozinho(self):
+        # Ate a 2.9.1 havia um vigia que fechava o endereco depois de 8 horas
+        # sem uso: o celular perdia o computador sem explicacao.
+        celular = self.celular
+        self.assertFalse(hasattr(celular, "_vigiar_internet"))
+        self.assertFalse(hasattr(celular, "_HORAS_SEM_USO"))
+
+    def test_endereco_novo_avisa_quem_estava_pareado(self):
+        from services.aparelhos import INTERNET, REDE
+        from services import tunel as modulo
+        import ui.componentes as C
+        celular = self.celular
+        avisos = []
+        originais = (celular.faixa_endereco_novo, C.na_ui, C._RAIZ_UI["raiz"])
+        celular.faixa_endereco_novo = lambda raiz, quantos=1: avisos.append(quantos)
+        C.na_ui = lambda funcao, widget=None: funcao()
+        C._RAIZ_UI["raiz"] = None
+
+        def restaurar():
+            celular.faixa_endereco_novo, C.na_ui, C._RAIZ_UI["raiz"] = originais
+        self.addCleanup(restaurar)
+        srv = celular.servidor()
+        srv.iniciar()
+        registro = srv.aparelhos
+        registro.parear(registro.novo_convite(INTERNET), "Mozilla/5.0 (iPhone)", "1.2.3.4",
+                        origem=INTERNET)
+        registro.parear(registro.novo_convite(), "Mozilla/5.0 (Android)", "10.0.0.9")
+        config = celular._config()
+        config.definir(celular._CHAVE_ULTIMO_ENDERECO, "https://antigo.trycloudflare.com")
+        atual = celular._estado["tunel"]
+        atual.estado, atual.url = modulo.ATIVO, "https://novo.trycloudflare.com"
+        self.addCleanup(lambda: setattr(atual, "estado", modulo.PARADO))
+        celular._tunel_mudou()
+        # O pareado pela internet saiu e a pessoa e avisada; o do Wi-Fi fica.
+        self.assertEqual(avisos, [1])
+        self.assertEqual([a["origem"] for a in registro.listar()], [REDE])
+        self.assertEqual(celular._config().obter(celular._CHAVE_ULTIMO_ENDERECO, ""),
+                         "https://novo.trycloudflare.com")
+        # O mesmo endereco de novo (o tunel so avisou outra mudanca): nada.
+        celular._tunel_mudou()
+        self.assertEqual(avisos, [1])
 
     def test_internet_com_endereco_fixo_religa_na_abertura(self):
         celular = self.celular
@@ -164,17 +216,21 @@ class JanelaTestes(unittest.TestCase):
         config = celular._config()
         # Nada ligado: nada a avisar.
         self.assertFalse(celular.internet_ficou_para_tras())
-        # Leitor e internet (temporaria) estavam ligados ao fechar: avisa.
+        # Leitor e internet estavam ligados ao fechar e ela nao conseguiu
+        # voltar (o tunel de mentira nao liga): avisa.
         config.definir_bool(celular._CHAVE_LIGADO, True)
         config.definir_bool(celular._CHAVE_INTERNET_LIGADA, True)
         self.assertTrue(celular.ligar_se_estava_ligado())
         self.assertTrue(celular.internet_ficou_para_tras())
+        # Voltando (o tunel esta ligando): nao ha o que avisar.
+        from services import tunel as modulo
+        atual = celular._estado["tunel"]
+        atual.estado = modulo.LIGANDO
+        self.addCleanup(lambda: setattr(atual, "estado", modulo.PARADO))
+        self.assertFalse(celular.internet_ficou_para_tras())
+        atual.estado = modulo.PARADO
         # A internet foi desligada pela pessoa (ou "Agora nao"): nao avisa.
         config.definir_bool(celular._CHAVE_INTERNET_LIGADA, False)
-        self.assertFalse(celular.internet_ficou_para_tras())
-        # Com endereco fixo ela volta sozinha: nao ha o que perguntar.
-        config.definir_bool(celular._CHAVE_INTERNET_LIGADA, True)
-        celular.guardar_endereco_fixo("https://ler.exemplo.com", _TOKEN)
         self.assertFalse(celular.internet_ficou_para_tras())
 
     def test_frases_do_endereco_fixo(self):

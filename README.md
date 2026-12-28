@@ -440,15 +440,16 @@ ou em outro Wi‑Fi. O computador precisa ficar ligado, com o Lumina aberto.
   O pareamento do Wi‑Fi não vale pela internet, nem o contrário.
 - O endereço é fornecido pela Cloudflare (túnel "trycloudflare"), e o tráfego
   passa pelos servidores dela.
-- **O endereço muda toda vez que você liga**, e os aparelhos pareados pela
-  internet precisam ler o QR code de novo. Por isso o acesso pela internet
-  não volta sozinho quando o Lumina é reaberto: a janela mostra um aviso com
-  **Ligar agora**, que abre o QR code novo.
+- **O endereço muda toda vez que o acesso liga** (ao reabrir o Lumina ou
+  reiniciar o computador), e os aparelhos pareados pela internet precisam ler
+  o QR code de novo. Deixado ligado, o acesso volta ligado quando o Lumina
+  abre, e a janela avisa **"O endereço da internet mudou"** com o botão
+  **Mostrar QR code**.
 - Na primeira vez o Lumina baixa o programa de túnel da Cloudflare (55 MB),
   da página oficial, e só o aceita se o arquivo conferir com o publicado.
-- Desligue quando não for ler fora de casa. Se esquecer, o endereço
-  temporário desliga sozinho depois de 8 horas sem nenhum acesso de fora, e o
-  ícone de celular da estante fica aceso enquanto a internet estiver ligada.
+- Ele fica ligado enquanto o Lumina estiver aberto (só entra quem leu o QR
+  code) e o ícone de celular da estante fica aceso enquanto a internet estiver
+  ligada. Para fechar a porta, desligue em **Ler no celular**.
 
 **Endereço fixo (opcional).** Com uma conta gratuita na Cloudflare e um
 domínio cadastrado nela, o endereço deixa de mudar: o celular é pareado uma

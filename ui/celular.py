@@ -13,13 +13,17 @@ lista de aparelhos que podem entrar (services/aparelhos.py).
 Fechar a janela NAO desliga o servidor: a pessoa liga, fecha e vai ler no
 sofa. Ele so para pelo interruptor ou quando o Lumina fecha.
 
-O acesso pela internet com endereco TEMPORARIO nao volta sozinho na abertura
-seguinte (o endereco muda a cada vez, e deixar a biblioteca alcancavel de
-fora tem de ser uma decisao de quem esta na frente do computador): a janela
-principal mostra um aviso com "Ligar agora". Ele desliga sozinho depois de
-horas sem uso. Com ENDERECO FIXO (tunel proprio da pessoa
-na Cloudflare) ele volta ligado, como o leitor do Wi-Fi: e para isso que o
-endereco fixo existe.
+O acesso pela internet fica ligado enquanto o Lumina estiver aberto e volta
+ligado na abertura seguinte, se a pessoa o deixou ligado. Com endereco
+TEMPORARIO o endereco muda a cada vez que ele liga: os aparelhos pareados
+pelo anterior precisam ler o QR code de novo, e a janela principal avisa
+("O endereco da internet mudou" [Mostrar QR code]). Com ENDERECO FIXO (tunel
+proprio da pessoa na Cloudflare) o endereco nao muda e ninguem precisa
+parear de novo: e para isso que o endereco fixo existe.
+
+(Ate a 2.9.1 o temporario desligava sozinho depois de 8 horas sem uso e nao
+voltava na abertura -- o celular ficava sem alcancar o computador sem que a
+pessoa entendesse por que. Ela escolheu deixa-lo sempre ligado.)
 """
 import json
 import re
@@ -47,15 +51,12 @@ _CHAVE_ULTIMO_ENDERECO = "celular_endereco_internet"
 # Endereco fixo: o nome fica nas preferencias; a chave do tunel, no cofre.
 _CHAVE_ENDERECO_FIXO = "celular_endereco_fixo"
 _NOME_DA_CHAVE_DO_TUNEL = "celular_tunel"
-# Endereco temporario esquecido ligado: sem nenhum acesso de fora por este
-# tempo, o Lumina fecha a porta sozinho.
-_HORAS_SEM_USO = 8
 _LADO_QR = 200
 _MAX_NA_LISTA = 5
 _RE_IP = re.compile(r"//([\d.]+):")
 
 _estado = {"servidor": None, "modal": None, "tunel": None, "internet_desde": None,
-           "vigia": False, "faixa": None}
+           "faixa": None}
 
 
 # ------------------------------------------------------------------ SERVIDOR
@@ -162,43 +163,6 @@ def _refletir_na_estante():
         print(f"[Celular] Indicador da estante: {erro}")
 
 
-def _vigiar_internet():
-    """De minuto em minuto: endereco temporario sem nenhum acesso de fora ha
-    horas e desligado. (O fixo fica: e para isso que ele existe.)"""
-    _estado["vigia"] = False
-    if not internet_no_ar():
-        return
-    atual = tunel()
-    if not atual.fixo:
-        from services.aparelhos import INTERNET
-        usos = [a["ultimo"] for a in servidor().aparelhos.listar() if a["origem"] == INTERNET]
-        ultimo = max(usos + [_estado["internet_desde"] or time.time()])
-        if time.time() - ultimo > _HORAS_SEM_USO * 3600:
-            desligar_internet()
-            try:
-                # Ninguem usou: a abertura seguinte nao pergunta se e para religar.
-                _config().definir_bool(_CHAVE_INTERNET_LIGADA, False)
-            except Exception as erro:
-                print(f"[Celular] Escolha nao pode ser guardada: {erro}")
-            _avisar_na_tela(f"O acesso pela internet foi desligado: ninguém o usou nas "
-                            f"últimas {_HORAS_SEM_USO} horas.", "info", 9000)
-            janela = _janela_aberta()
-            if janela is not None:
-                janela.tunel_mudou()
-            return
-    _agendar_vigia()
-
-
-def _agendar_vigia():
-    if _estado["vigia"]:
-        return
-    try:
-        C._RAIZ_UI["raiz"].after(60000, _vigiar_internet)
-        _estado["vigia"] = True
-    except Exception:
-        pass
-
-
 def _janela_aberta():
     modal = _estado["modal"]
     if modal is not None and C._existe(modal):
@@ -256,13 +220,17 @@ def _tunel_mudou():
             try:
                 config = _config()
                 if config.obter(_CHAVE_ULTIMO_ENDERECO, "") != srv.endereco_internet:
-                    srv.aparelhos.remover_todos(INTERNET)
+                    removidos = srv.aparelhos.remover_todos(INTERNET)
                     config.definir(_CHAVE_ULTIMO_ENDERECO, srv.endereco_internet)
+                    # Havia celular pareado pelo endereco antigo e a janela do
+                    # QR code nao esta aberta (o Lumina acabou de abrir): ele
+                    # precisa ler o QR code novo, e a pessoa precisa saber.
+                    if removidos and _janela_aberta() is None:
+                        faixa_endereco_novo(C._RAIZ_UI["raiz"], removidos)
             except Exception as erro:
                 print(f"[Celular] Endereco publico nao pode ser guardado: {erro}")
             if _estado["internet_desde"] is None:
                 _estado["internet_desde"] = time.time()
-            _agendar_vigia()
         else:
             _estado["internet_desde"] = None
         if atual.estado == modulo.ERRO:
@@ -300,9 +268,9 @@ def ligar_se_estava_ligado():
         print(f"[Celular] Nao foi possivel religar o leitor de celular: {erro}")
         return False
     try:
-        # So o endereco FIXO volta sozinho: os aparelhos pareados por ele
-        # continuam valendo, e a pessoa pode estar longe do computador.
-        if _config().obter_bool(_CHAVE_INTERNET_LIGADA, False) and endereco_fixo():
+        # Deixado ligado, volta ligado -- fixo ou temporario. (No temporario o
+        # endereco e novo: `_tunel_mudou` avisa que e preciso ler o QR code.)
+        if _config().obter_bool(_CHAVE_INTERNET_LIGADA, False):
             ligar_internet()
     except Exception as erro:
         print(f"[Celular] Nao foi possivel religar o acesso pela internet: {erro}")
@@ -311,14 +279,17 @@ def ligar_se_estava_ligado():
 
 def internet_ficou_para_tras():
     """Na abertura do Lumina: o acesso pela internet estava ligado quando o
-    programa fechou e nao voltou sozinho (endereco temporario). O celular
-    pareado por ele esta sem alcancar o computador, e so quem esta aqui pode
-    religar -- a estante avisa."""
+    programa fechou e nao conseguiu voltar (nem esta voltando). O celular
+    esta sem alcancar o computador -- a estante avisa."""
     try:
-        if not _config().obter_bool(_CHAVE_INTERNET_LIGADA, False) or endereco_fixo():
+        if not _config().obter_bool(_CHAVE_INTERNET_LIGADA, False):
             return False
         srv = _estado["servidor"]
-        return srv is not None and srv.ativo and not internet_no_ar()
+        if srv is None or not srv.ativo or internet_no_ar():
+            return False
+        from services import tunel as modulo
+        atual = _estado["tunel"]
+        return atual is None or atual.estado not in (modulo.BAIXANDO, modulo.LIGANDO)
     except Exception as erro:
         print(f"[Celular] Aviso da internet: {erro}")
         return False
@@ -365,6 +336,31 @@ def faixa_da_internet(raiz):
     C.botao(faixa, "Ligar agora", ligar, largura=110, altura=28).pack(
         side="left", pady=ESP["xs"])
     C.botao(faixa, "Agora não", agora_nao, largura=90, altura=28,
+            variante="fantasma").pack(side="left", padx=(ESP["xs"], ESP["sm"]),
+                                      pady=ESP["xs"])
+    faixa.place(relx=0.5, y=ESP["md"], anchor="n")
+    faixa.lift()
+    _estado["faixa"] = faixa
+    return faixa
+
+
+def faixa_endereco_novo(raiz, quantos=1):
+    """Aviso no topo da janela: o endereco temporario mudou (o Lumina abriu de
+    novo) e o celular pareado pelo anterior precisa ler o QR code novo."""
+    _fechar_faixa()
+    faixa = C.quadro(raiz, "superficie_alt", raio=RAIO["pill"],
+                     border_width=1, border_color=T.borda)
+    quem = "o celular precisa" if quantos == 1 else "os celulares precisam"
+    C.rotulo(faixa, f"O endereço da internet mudou: {quem} ler o QR code de novo.",
+             12, "bold").pack(side="left", padx=(ESP["lg"], ESP["md"]), pady=ESP["sm"])
+
+    def mostrar():
+        _fechar_faixa()
+        abrir_ler_no_celular(raiz)
+
+    C.botao(faixa, "Mostrar QR code", mostrar, largura=130, altura=28).pack(
+        side="left", pady=ESP["xs"])
+    C.botao(faixa, "Depois", _fechar_faixa, largura=80, altura=28,
             variante="fantasma").pack(side="left", padx=(ESP["xs"], ESP["sm"]),
                                       pady=ESP["xs"])
     faixa.place(relx=0.5, y=ESP["md"], anchor="n")

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.9.2 — 2026-12-28
+
+### Ler no celular
+- **Acesso pela internet sempre ligado:** o endereço temporário não desliga
+  mais sozinho depois de 8 horas sem uso e volta ligado quando o Lumina abre
+  (se você o deixou ligado). Antes o celular perdia o computador sem aviso.
+- **Aviso de endereço novo:** quando o Lumina reabre, o endereço temporário
+  muda; a janela avisa "O endereço da internet mudou: o celular precisa ler o
+  QR code de novo" com o botão **Mostrar QR code**.
+
 ## 2.9.1 — 2026-12-15
 
 ### Leitura sem travar
